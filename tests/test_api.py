@@ -1587,3 +1587,9 @@ def test_static_html_includes_metadata_lookup_elements(client: TestClient):
         "btn-metadata-toggle",
     ):
         assert elem_id in html
+
+
+def test_css_enforces_hidden_attribute(client: TestClient):
+    css = client.get("/static/styles.css").text
+    assert "[hidden]" in css
+    assert "display: none !important;" in css
