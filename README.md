@@ -4,6 +4,12 @@ A fast, local-first, multi-platform game library tracker built with **Python 3.1
 
 Track games across **PC, Mac, Linux, Steam Deck, Nintendo, PlayStation, Xbox, Sega, mobile, and custom platforms** with a clean table/grid UI, collections, local cover art caching, a lightweight skip/ignore blocklist, JSON/CSV imports, full backups, and optional **configurable IGDB release scans**.
 
+## Screenshots
+
+| Cover Grid (Dark Mode) | Table View (Light Mode) |
+| :---: | :---: |
+| ![Simple Game Tracker Cover Grid in Dark Mode](docs/screenshots/grid-dark.png) | ![Simple Game Tracker Table View in Light Mode](docs/screenshots/table-light.png) |
+
 ---
 
 ## Features
