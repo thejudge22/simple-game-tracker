@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 GameStatus = Literal["inbox", "playing", "to_play", "played"]
 PlayStatus = Literal["unplayed", "playing", "completed", "dropped", "on_hold"]
@@ -97,3 +97,58 @@ class BackfillRequest(BaseModel):
     collection: str | None = None
     status: str | None = None
     overwrite: bool = False
+
+
+class ScanWindow(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    past_days: int = Field(default=0, ge=0)
+    future_days: int = Field(default=90, ge=0)
+
+
+class ScanFilters(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    v: int = 1
+    platform_ids: list[int] = Field(..., min_length=1)
+    window: ScanWindow = Field(default_factory=ScanWindow)
+    newly_added_days: int | None = Field(default=None, ge=1)
+    release_region_ids: list[int] = Field(default_factory=list)
+    game_type_ids: list[int] = Field(default_factory=list)
+    genre_ids_any: list[int] = Field(default_factory=list)
+    genre_ids_none: list[int] = Field(default_factory=list)
+    theme_ids_any: list[int] = Field(default_factory=list)
+    theme_ids_none: list[int] = Field(default_factory=list)
+    game_mode_ids_any: list[int] = Field(default_factory=list)
+    min_hypes: int = Field(default=0, ge=0)
+    title_exclude: list[str] = Field(default_factory=list)
+
+
+class ScanCreate(BaseModel):
+    name: str = Field(..., min_length=1)
+    enabled: bool = True
+    filters: ScanFilters
+    target_status: GameStatus | None = "inbox"
+    target_collection: str | None = None
+    tag_existing_with_collection: bool = False
+    fetch_covers: bool = True
+    schedule_days: int | None = Field(default=None, ge=1)
+
+
+class ScanUpdate(BaseModel):
+    name: str | None = None
+    enabled: bool | None = None
+    filters: ScanFilters | None = None
+    target_status: GameStatus | None = None
+    target_collection: str | None = None
+    tag_existing_with_collection: bool | None = None
+    fetch_covers: bool | None = None
+    schedule_days: int | None = Field(default=None, ge=1)
+
+
+class ScanPreviewRequest(BaseModel):
+    name: str | None = None
+    filters: ScanFilters
+    target_status: GameStatus | None = "inbox"
+    target_collection: str | None = None
+

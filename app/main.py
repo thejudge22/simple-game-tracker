@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import covers
 from app.covers import (
     MAX_COVER_BYTES,
     backfill_manager,
@@ -51,6 +53,19 @@ from app.models import (
     GameUpdate,
     IgnoredCreate,
     IgnoredRestore,
+    ScanCreate,
+    ScanFilters,
+    ScanPreviewRequest,
+    ScanUpdate,
+)
+from app.scan import (
+    IGDBNotConfiguredError,
+    ScanAlreadyRunningError,
+    export_scan_payload,
+    fetch_scan_options,
+    preview_scan,
+    run_scan,
+    scan_scheduler,
 )
 from app.seed import seed_database
 
@@ -67,7 +82,11 @@ async def lifespan(_app: FastAPI):
         seed_path = Path(seed_override)
         if seed_path.is_file():
             seed_database(seed_path=seed_path)
-    yield
+    scan_scheduler.start()
+    try:
+        yield
+    finally:
+        scan_scheduler.stop()
 
 
 app = FastAPI(
@@ -102,7 +121,9 @@ def serve_favicon() -> FileResponse:
 @app.get("/api/stats")
 def api_stats() -> dict[str, Any]:
     with get_conn() as conn:
-        return compute_stats(conn)
+        stats = compute_stats(conn)
+    stats["scans_enabled"] = covers.igdb_client.is_configured()
+    return stats
 
 
 # --- Games CRUD ---
@@ -837,6 +858,279 @@ def api_remove_game_from_collection(slug: str, game_id: int) -> dict[str, Any]:
         return game
 
 
+# --- Release Scans (Configurable IGDB) ---
+
+
+def _serialize_scan_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    col = None
+    if row["target_collection_id"] is not None:
+        c_row = conn.execute(
+            "SELECT id, slug, name FROM collections WHERE id = ?", (row["target_collection_id"],)
+        ).fetchone()
+        if c_row is not None:
+            col = {"id": c_row["id"], "slug": c_row["slug"], "name": c_row["name"]}
+
+    last_run_row = conn.execute(
+        "SELECT * FROM scan_runs WHERE scan_id = ? ORDER BY started_at DESC, id DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    last_run = None
+    if last_run_row is not None:
+        last_run = dict(last_run_row)
+        last_run["inserted_titles"] = json.loads(last_run["inserted_titles"] or "[]")
+
+    next_due_at = None
+    if row["enabled"] and row["schedule_days"]:
+        if row["last_run_at"]:
+            raw_last = row["last_run_at"].replace("Z", "+00:00")
+            try:
+                base_dt = datetime.fromisoformat(raw_last)
+                if base_dt.tzinfo is None:
+                    base_dt = base_dt.replace(tzinfo=timezone.utc)
+                next_due_at = (base_dt + timedelta(days=int(row["schedule_days"]))).isoformat(timespec="seconds")
+            except ValueError:
+                next_due_at = None
+        else:
+            next_due_at = datetime.now().astimezone().isoformat(timespec="seconds")
+
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "enabled": bool(row["enabled"]),
+        "filters": json.loads(row["filters"] or "{}"),
+        "target_status": row["target_status"],
+        "target_collection_id": row["target_collection_id"],
+        "target_collection": col,
+        "tag_existing_with_collection": bool(row["tag_existing_with_collection"]),
+        "fetch_covers": bool(row["fetch_covers"]),
+        "schedule_days": row["schedule_days"],
+        "last_run_at": row["last_run_at"],
+        "next_due_at": next_due_at,
+        "last_run": last_run,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+@app.get("/api/scan-options")
+def api_scan_options(refresh: bool = Query(default=False)) -> dict[str, Any]:
+    try:
+        return fetch_scan_options(force_refresh=refresh)
+    except IGDBNotConfiguredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to load IGDB options: {exc}") from exc
+
+
+@app.get("/api/scans")
+def api_list_scans() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM scans ORDER BY lower(name) ASC").fetchall()
+        return [_serialize_scan_row(conn, r) for r in rows]
+
+
+@app.post("/api/scans", status_code=status.HTTP_201_CREATED)
+def api_create_scan(payload: ScanCreate) -> dict[str, Any]:
+    name = clean_str(payload.name)
+    if not name:
+        raise HTTPException(status_code=422, detail="Scan name cannot be blank.")
+    name_key = name.lower()
+
+    with get_conn() as conn:
+        if conn.execute("SELECT 1 FROM scans WHERE name_key = ?", (name_key,)).fetchone():
+            raise HTTPException(status_code=409, detail=f'A scan named "{name}" already exists.')
+        col_id = None
+        if clean_str(payload.target_collection):
+            c_row = resolve_collection_row(conn, payload.target_collection or "")
+            if c_row is None:
+                raise HTTPException(status_code=404, detail=f"Collection not found: {payload.target_collection}")
+            col_id = int(c_row["id"])
+        cur = conn.execute(
+            """
+            INSERT INTO scans (
+                name, name_key, enabled, filters, target_status, target_collection_id,
+                tag_existing_with_collection, fetch_covers, schedule_days
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                name,
+                name_key,
+                1 if payload.enabled else 0,
+                json.dumps(payload.filters.model_dump()),
+                payload.target_status,
+                col_id,
+                1 if payload.tag_existing_with_collection else 0,
+                1 if payload.fetch_covers else 0,
+                payload.schedule_days,
+            ),
+        )
+        row = conn.execute("SELECT * FROM scans WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+        assert row is not None
+        return _serialize_scan_row(conn, row)
+
+
+@app.patch("/api/scans/{scan_id}")
+def api_update_scan(scan_id: int, payload: ScanUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    with get_conn() as conn:
+        current = conn.execute("SELECT * FROM scans WHERE id = ?", (scan_id,)).fetchone()
+        if current is None:
+            raise HTTPException(status_code=404, detail="Scan not found.")
+
+        new_name = current["name"]
+        new_key = current["name_key"]
+        if "name" in updates:
+            cleaned = clean_str(updates["name"])
+            if not cleaned:
+                raise HTTPException(status_code=422, detail="Scan name cannot be blank.")
+            new_name = cleaned
+            new_key = cleaned.lower()
+            if new_key != current["name_key"] and conn.execute(
+                "SELECT 1 FROM scans WHERE name_key = ? AND id != ?", (new_key, scan_id)
+            ).fetchone():
+                raise HTTPException(status_code=409, detail=f'A scan named "{cleaned}" already exists.')
+
+        new_col_id = current["target_collection_id"]
+        if "target_collection" in updates:
+            tc = clean_str(updates["target_collection"])
+            if not tc:
+                new_col_id = None
+            else:
+                c_row = resolve_collection_row(conn, tc)
+                if c_row is None:
+                    raise HTTPException(status_code=404, detail=f"Collection not found: {tc}")
+                new_col_id = int(c_row["id"])
+
+        conn.execute(
+            """
+            UPDATE scans
+            SET name = ?,
+                name_key = ?,
+                enabled = ?,
+                filters = ?,
+                target_status = ?,
+                target_collection_id = ?,
+                tag_existing_with_collection = ?,
+                fetch_covers = ?,
+                schedule_days = ?,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+            WHERE id = ?
+            """,
+            (
+                new_name,
+                new_key,
+                1 if updates.get("enabled", bool(current["enabled"])) else 0,
+                json.dumps(payload.filters.model_dump()) if "filters" in updates and payload.filters is not None else current["filters"],
+                updates["target_status"] if "target_status" in updates else current["target_status"],
+                new_col_id,
+                1 if updates.get("tag_existing_with_collection", bool(current["tag_existing_with_collection"])) else 0,
+                1 if updates.get("fetch_covers", bool(current["fetch_covers"])) else 0,
+                updates["schedule_days"] if "schedule_days" in updates else current["schedule_days"],
+                scan_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM scans WHERE id = ?", (scan_id,)).fetchone()
+        assert row is not None
+        return _serialize_scan_row(conn, row)
+
+
+@app.delete("/api/scans/{scan_id}")
+def api_delete_scan(scan_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, name FROM scans WHERE id = ?", (scan_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Scan not found.")
+        conn.execute("DELETE FROM scans WHERE id = ?", (scan_id,))
+        return {"deleted": True, "id": scan_id, "name": row["name"]}
+
+
+@app.post("/api/scans/preview")
+def api_preview_unsaved_scan(payload: ScanPreviewRequest) -> dict[str, Any]:
+    try:
+        return preview_scan(
+            payload.filters,
+            scan_name=clean_str(payload.name) or "Preview",
+            target_status=payload.target_status,
+            target_collection=clean_str(payload.target_collection),
+            db_path=get_db_path(),
+        )
+    except IGDBNotConfiguredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Scan preview failed: {exc}") from exc
+
+
+@app.post("/api/scans/{scan_id}/preview")
+def api_preview_saved_scan(scan_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT s.*, c.slug AS collection_slug
+            FROM scans s
+            LEFT JOIN collections c ON c.id = s.target_collection_id
+            WHERE s.id = ?
+            """,
+            (scan_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    filters = ScanFilters.model_validate(json.loads(row["filters"] or "{}"))
+    try:
+        return preview_scan(
+            filters,
+            scan_name=row["name"],
+            target_status=row["target_status"],
+            target_collection=row["collection_slug"],
+            db_path=get_db_path(),
+        )
+    except IGDBNotConfiguredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Scan preview failed: {exc}") from exc
+
+
+@app.post("/api/scans/{scan_id}/run")
+def api_run_saved_scan(scan_id: int) -> dict[str, Any]:
+    try:
+        return run_scan(scan_id, trigger="manual", db_path=get_db_path())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (IGDBNotConfiguredError, ScanAlreadyRunningError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/scans/{scan_id}/runs")
+def api_list_scan_runs(scan_id: int, limit: int = Query(default=20, ge=1, le=50)) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if not conn.execute("SELECT 1 FROM scans WHERE id = ?", (scan_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Scan not found.")
+        rows = conn.execute(
+            "SELECT * FROM scan_runs WHERE scan_id = ? ORDER BY started_at DESC, id DESC LIMIT ?",
+            (scan_id, limit),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["inserted_titles"] = json.loads(d["inserted_titles"] or "[]")
+            out.append(d)
+        return out
+
+
+@app.get("/api/scans/{scan_id}/export")
+def api_export_scan(scan_id: int) -> JSONResponse:
+    try:
+        payload = export_scan_payload(scan_id, db_path=get_db_path())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except IGDBNotConfiguredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    filename = f"simple-game-tracker-scan-{today_iso()}.json"
+    return JSONResponse(
+        content=json.loads(json.dumps(payload)),
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 # --- Import & Export ---
 
 
@@ -943,6 +1237,11 @@ async def api_import_json(
                         (iext_src, iext_id),
                     ).fetchone():
                         continue
+                    if iext_src and iext_id and conn.execute(
+                        "SELECT 1 FROM ignored_games WHERE external_source = ? AND external_id = ?",
+                        (iext_src, iext_id),
+                    ).fetchone():
+                        continue
                     cur = conn.execute(
                         """
                         INSERT OR IGNORE INTO ignored_games (
@@ -961,6 +1260,57 @@ async def api_import_json(
                     if cur.rowcount > 0:
                         ign_added += 1
                 result["ignored_inserted"] = result.get("ignored_inserted", 0) + ign_added
+
+                scans_added = 0
+                for sc in body.get("scans") or []:
+                    if not isinstance(sc, dict):
+                        continue
+                    s_name = clean_str(sc.get("name"))
+                    if not s_name:
+                        continue
+                    s_key = s_name.lower()
+                    if conn.execute("SELECT 1 FROM scans WHERE name_key = ?", (s_key,)).fetchone():
+                        continue
+                    raw_filters = sc.get("filters") or {}
+                    if isinstance(raw_filters, str):
+                        raw_filters = json.loads(raw_filters)
+                    try:
+                        validated_filters = ScanFilters.model_validate(raw_filters)
+                    except Exception:
+                        continue
+                    s_col_id = None
+                    tc = sc.get("target_collection")
+                    tc_ident = (
+                        clean_str(tc.get("slug") or tc.get("name"))
+                        if isinstance(tc, dict)
+                        else clean_str(tc)
+                    )
+                    if tc_ident:
+                        c_row = resolve_collection_row(conn, tc_ident)
+                        if c_row is not None:
+                            s_col_id = int(c_row["id"])
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO scans (
+                            name, name_key, enabled, filters, target_status, target_collection_id,
+                            tag_existing_with_collection, fetch_covers, schedule_days
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            s_name,
+                            s_key,
+                            1 if sc.get("enabled", True) else 0,
+                            json.dumps(validated_filters.model_dump()),
+                            sc.get("target_status", "inbox"),
+                            s_col_id,
+                            1 if sc.get("tag_existing_with_collection", False) else 0,
+                            1 if sc.get("fetch_covers", True) else 0,
+                            sc.get("schedule_days"),
+                        ),
+                    )
+                    if cur.rowcount > 0:
+                        scans_added += 1
+                result["scans_inserted"] = scans_added
     except CollectionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1014,6 +1364,26 @@ def api_export() -> JSONResponse:
                 "FROM ignored_games ORDER BY date_skipped DESC, normalized_title ASC"
             ).fetchall()
         ]
+        scan_rows = [
+            {
+                "name": r["name"],
+                "enabled": bool(r["enabled"]),
+                "filters": json.loads(r["filters"] or "{}"),
+                "target_status": r["target_status"],
+                "target_collection": r["collection_slug"],
+                "tag_existing_with_collection": bool(r["tag_existing_with_collection"]),
+                "fetch_covers": bool(r["fetch_covers"]),
+                "schedule_days": r["schedule_days"],
+            }
+            for r in conn.execute(
+                """
+                SELECT s.*, c.slug AS collection_slug
+                FROM scans s
+                LEFT JOIN collections c ON c.id = s.target_collection_id
+                ORDER BY lower(s.name) ASC
+                """
+            ).fetchall()
+        ]
     payload = {
         "exported_at": today_iso(),
         "schema_version": 4,
@@ -1030,6 +1400,7 @@ def api_export() -> JSONResponse:
         "collections": stats["collections"],
         "games": games,
         "ignored_games": ignored_rows,
+        "scans": scan_rows,
     }
     filename = f"simple-game-tracker-backup-{today_iso()}.json"
     return JSONResponse(
