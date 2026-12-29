@@ -107,8 +107,6 @@ const els = {
   batchDatalist: document.getElementById("batch-datalist"),
   gamePlayed: document.getElementById("game-played"),
   gameDatePlayed: document.getElementById("game-date-played"),
-  gameDateSkippedWrap: document.getElementById("game-date-skipped-wrap"),
-  gameDateSkipped: document.getElementById("game-date-skipped"),
   gameNotes: document.getElementById("game-notes"),
   gameLink: document.getElementById("game-link"),
   gameCollectionsBoxes: document.getElementById("game-collections-boxes"),
@@ -380,6 +378,16 @@ async function loadStats() {
 }
 
 async function loadGames() {
+  if (state.view === "skipped") {
+    const params = new URLSearchParams();
+    if (state.filters.q.trim()) params.set("q", state.filters.q.trim());
+    const query = params.toString();
+    state.games = await apiFetch(query ? `/api/ignored?${query}` : "/api/ignored");
+    renderViewHeader();
+    renderCurrentViewContent();
+    return;
+  }
+
   const params = new URLSearchParams();
   if (isCollectionView()) {
     params.set("collection", activeCollectionSlug());
@@ -525,10 +533,14 @@ function renderViewHeader() {
   els.viewSubtitle.hidden = true;
 
   // Toggle contextual filters
+  const isSkippedView = state.view === "skipped";
   const showStatusFilter = state.view === "all" || isCollectionView();
   const showPlayedFilter = state.view === "all" || isCollectionView();
+  els.filterPlatform.hidden = isSkippedView;
   els.filterStatus.hidden = !showStatusFilter;
   els.filterPlayed.hidden = !showPlayedFilter;
+  const displayToggle = document.querySelector(".display-mode-toggle");
+  if (displayToggle) displayToggle.hidden = isSkippedView;
 
   if (state.view === "inbox") {
     els.viewTitle.textContent = "Inbox";
@@ -689,9 +701,7 @@ function columnsForView() {
   if (state.view === "skipped") {
     return [
       { key: "title", label: "Title", sortable: true },
-      { key: "platform", label: "Platform", sortable: true },
       { key: "date_skipped", label: "Date Skipped", sortable: true },
-      { key: "notes", label: "Notes", sortable: false },
       { key: "actions", label: "Actions", sortable: false },
     ];
   }
@@ -737,6 +747,12 @@ function columnsForView() {
 // --- View Content Rendering (Table & Grid) ---
 
 function renderCurrentViewContent() {
+  if (state.view === "skipped") {
+    els.gamesGrid.hidden = true;
+    els.tableWrapper.hidden = false;
+    renderTable();
+    return;
+  }
   const mode = activeDisplayMode();
   if (mode === "grid") {
     renderGrid();
@@ -972,21 +988,23 @@ function buildRow(game, cols, rowIndex = 0) {
       const wrap = document.createElement("div");
       wrap.className = "title-cell-wrap";
 
-      const coverUrl = safeCoverUrl(game.cover_url);
-      if (coverUrl) {
-        const thumb = document.createElement("img");
-        thumb.className = "table-thumb";
-        thumb.src = coverUrl;
-        thumb.alt = "";
-        thumb.width = 30;
-        thumb.height = 40;
-        if (rowIndex >= 12) thumb.loading = "lazy";
-        thumb.addEventListener("error", () => {
-          thumb.replaceWith(makeTableThumbPlaceholder());
-        });
-        wrap.appendChild(thumb);
-      } else {
-        wrap.appendChild(makeTableThumbPlaceholder());
+      if (state.view !== "skipped") {
+        const coverUrl = safeCoverUrl(game.cover_url);
+        if (coverUrl) {
+          const thumb = document.createElement("img");
+          thumb.className = "table-thumb";
+          thumb.src = coverUrl;
+          thumb.alt = "";
+          thumb.width = 30;
+          thumb.height = 40;
+          if (rowIndex >= 12) thumb.loading = "lazy";
+          thumb.addEventListener("error", () => {
+            thumb.replaceWith(makeTableThumbPlaceholder());
+          });
+          wrap.appendChild(thumb);
+        } else {
+          wrap.appendChild(makeTableThumbPlaceholder());
+        }
       }
 
       const inner = document.createElement("div");
@@ -1141,7 +1159,7 @@ function buildRowActions(game) {
       patchGame(game.id, { status: "played" }, `Moved "${game.title}" to Played`)
     );
     const skipBtn = makeActionBtn("Skip", "btn btn-sm", () =>
-      patchGame(game.id, { status: "skipped", date_skipped: todayISO() }, `Skipped "${game.title}"`)
+      skipGame(game.id, game.title)
     );
     wrap.append(toPlayBtn, playingBtn, playedBtn, skipBtn);
   } else if (state.view === "playing") {
@@ -1149,7 +1167,7 @@ function buildRowActions(game) {
       patchGame(game.id, { status: "to_play" }, `Moved "${game.title}" to To Play`)
     );
     const skipBtn = makeActionBtn("Skip", "btn btn-sm btn-ghost", () =>
-      patchGame(game.id, { status: "skipped", date_skipped: todayISO() }, `Skipped "${game.title}"`)
+      skipGame(game.id, game.title)
     );
     wrap.append(toPlayBtn, skipBtn);
   } else if (state.view === "to_play") {
@@ -1157,7 +1175,7 @@ function buildRowActions(game) {
       patchGame(game.id, { status: "playing" }, `Moved "${game.title}" to Currently Playing`)
     );
     const skipBtn = makeActionBtn("Skip", "btn btn-sm btn-ghost", () =>
-      patchGame(game.id, { status: "skipped", date_skipped: todayISO() }, `Skipped "${game.title}"`)
+      skipGame(game.id, game.title)
     );
     const inboxBtn = makeActionBtn("→ Inbox", "btn btn-sm btn-ghost", () =>
       patchGame(game.id, { status: "inbox" }, `Moved "${game.title}" to Inbox`)
@@ -1176,15 +1194,15 @@ function buildRowActions(game) {
     wrap.append(toInboxBtn, toPlayBtn, toPlayingBtn);
   } else if (state.view === "skipped") {
     const toInboxBtn = makeActionBtn("→ Inbox", "btn btn-sm", () =>
-      patchGame(game.id, { status: "inbox" }, `Restored "${game.title}" to Inbox`)
+      restoreIgnored(game.id, "inbox", `Restored "${game.title}" to Inbox`)
     );
     const toPlayBtn = makeActionBtn("→ To Play", "btn btn-sm btn-success", () =>
-      patchGame(game.id, { status: "to_play" }, `Moved "${game.title}" to To Play`)
+      restoreIgnored(game.id, "to_play", `Restored "${game.title}" to To Play`)
     );
-    const toPlayingBtn = makeActionBtn("→ Playing", "btn btn-sm btn-playing", () =>
-      patchGame(game.id, { status: "playing" }, `Moved "${game.title}" to Currently Playing`)
+    const forgetBtn = makeActionBtn("Forget", "btn btn-sm btn-ghost", () =>
+      forgetIgnored(game.id, game.title)
     );
-    wrap.append(toInboxBtn, toPlayBtn, toPlayingBtn);
+    wrap.append(toInboxBtn, toPlayBtn, forgetBtn);
   } else if (isCollectionView()) {
     const slug = activeCollectionSlug();
     if (game.status !== "playing") {
@@ -1214,8 +1232,10 @@ function buildRowActions(game) {
     wrap.appendChild(removeBtn);
   }
 
-  const editBtn = makeActionBtn("Edit", "btn btn-sm", () => openGameDialog(game));
-  wrap.appendChild(editBtn);
+  if (state.view !== "skipped") {
+    const editBtn = makeActionBtn("Edit", "btn btn-sm", () => openGameDialog(game));
+    wrap.appendChild(editBtn);
+  }
   return wrap;
 }
 
@@ -1304,6 +1324,48 @@ async function patchGame(gameId, body, toastMsg) {
   } catch (err) {
     showToast(err.message, true);
     await loadGames();
+  }
+}
+
+async function skipGame(gameId, title) {
+  try {
+    await apiFetch(`/api/games/${gameId}/skip`, { method: "POST" });
+    showToast(`Skipped "${title}"`);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
+    await loadGames();
+  }
+}
+
+async function restoreIgnored(ignoredId, targetStatus, toastMsg) {
+  try {
+    await apiFetch(`/api/ignored/${ignoredId}/restore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: targetStatus }),
+    });
+    if (toastMsg) showToast(toastMsg);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
+    await loadGames();
+  }
+}
+
+async function forgetIgnored(ignoredId, title) {
+  const ok = await confirmAction({
+    title: "Forget Skipped Game",
+    message: `Remove "${title}" from Skipped? Future imports and scans may suggest it again.`,
+    okLabel: "Forget",
+  });
+  if (!ok) return;
+  try {
+    await apiFetch(`/api/ignored/${ignoredId}`, { method: "DELETE" });
+    showToast(`Forgot "${title}"`);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
   }
 }
 
@@ -1441,7 +1503,6 @@ function openGameDialog(game = null) {
     els.gameSourceBatch.value = game.source_batch || "";
     els.gamePlayed.checked = Boolean(game.played);
     els.gameDatePlayed.value = game.date_played || "";
-    els.gameDateSkipped.value = game.date_skipped || "";
     els.gameNotes.value = game.notes || "";
     els.gameLink.value = game.link || "";
     els.gameEditionKey.value = game.edition_key || "";
@@ -1468,9 +1529,6 @@ function openGameDialog(game = null) {
       els.gameStatus.value = "played";
       els.gamePlayed.checked = true;
       els.gameDatePlayed.value = todayISO();
-    } else if (state.view === "skipped") {
-      els.gameStatus.value = "skipped";
-      els.gameDateSkipped.value = todayISO();
     } else if (isCollectionView()) {
       els.gameStatus.value = "";
     } else {
@@ -1480,7 +1538,6 @@ function openGameDialog(game = null) {
     renderCollectionCheckboxes(defaultCols);
   }
 
-  els.gameDateSkippedWrap.hidden = els.gameStatus.value !== "skipped";
   els.gameDialog.showModal();
   if (game) {
     els.gameTitle.focus();
@@ -1930,7 +1987,6 @@ async function handleGameSubmit(e) {
     source_batch: els.gameSourceBatch.value.trim() || null,
     played: selectedStatus === "played",
     date_played: selectedStatus === "played" ? els.gameDatePlayed.value || todayISO() : null,
-    date_skipped: selectedStatus === "skipped" ? els.gameDateSkipped.value || todayISO() : null,
     notes: els.gameNotes.value.trim() || null,
     link: els.gameLink.value.trim() || null,
     edition_key: els.gameEditionKey.value.trim() || "",
@@ -2065,7 +2121,14 @@ function renderImportReport(res) {
 
   const summary = document.createElement("div");
   summary.className = "import-report-summary";
-  summary.textContent = `Inserted: ${res.inserted} | Skipped (duplicates): ${res.skipped_duplicates} | Errors: ${res.errors}`;
+  const parts = [
+    `Inserted: ${res.inserted}`,
+    `Skipped (duplicates): ${res.skipped_duplicates}`,
+    `Errors: ${res.errors}`,
+  ];
+  if (res.ignored_inserted) parts.push(`Skipped list restored: ${res.ignored_inserted}`);
+  if (res.scans_inserted) parts.push(`Scans restored: ${res.scans_inserted}`);
+  summary.textContent = parts.join(" | ");
   els.importReport.appendChild(summary);
 
   const addList = (heading, items) => {
@@ -2147,12 +2210,21 @@ async function handleImportSubmit(e) {
 
 async function sendJsonImport(parsed, { targetStatus, targetCollection, defaultBatch, tagExisting }) {
   const params = new URLSearchParams();
-  params.set("target_status", targetStatus);
+  const isBackup =
+    parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    Object.prototype.hasOwnProperty.call(parsed, "exported_at") &&
+    !Object.prototype.hasOwnProperty.call(parsed, "target_status");
+  if (!isBackup) {
+    params.set("target_status", targetStatus);
+  }
   if (targetCollection) params.set("target_collection", targetCollection);
   if (defaultBatch) params.set("source_batch", defaultBatch);
   if (tagExisting) params.set("tag_existing_with_collection", "true");
 
-  return apiFetch(`/api/import?${params.toString()}`, {
+  const qs = params.toString();
+  return apiFetch(qs ? `/api/import?${qs}` : "/api/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(parsed),
@@ -2516,10 +2588,6 @@ function wireEvents() {
   // Game form events
   els.gameStatus.addEventListener("change", () => {
     const val = els.gameStatus.value;
-    els.gameDateSkippedWrap.hidden = val !== "skipped";
-    if (val === "skipped" && !els.gameDateSkipped.value) {
-      els.gameDateSkipped.value = todayISO();
-    }
     if (val === "played") {
       els.gamePlayed.checked = true;
       if (!els.gameDatePlayed.value) els.gameDatePlayed.value = todayISO();
@@ -2531,7 +2599,6 @@ function wireEvents() {
   els.gamePlayed.addEventListener("change", () => {
     if (els.gamePlayed.checked) {
       els.gameStatus.value = "played";
-      els.gameDateSkippedWrap.hidden = true;
       if (!els.gameDatePlayed.value) els.gameDatePlayed.value = todayISO();
     } else {
       els.gameDatePlayed.value = "";

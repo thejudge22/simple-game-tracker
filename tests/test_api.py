@@ -766,6 +766,113 @@ def test_export_backup(client: TestClient):
     assert len(data["collections"]) == 1
 
 
+def test_skip_moves_game_to_ignored_cleans_cover_restores_and_forgets(client: TestClient, tmp_path, monkeypatch):
+    covers_dir = tmp_path / "covers_skip"
+    covers_dir.mkdir()
+    monkeypatch.setenv("GAME_TRACKER_COVERS_DIR", str(covers_dir))
+    cover_file = covers_dir / "abcdef0123456789.jpg"
+    cover_file.write_bytes(b"\xff\xd8\xff\xe0cover")
+
+    created = client.post(
+        "/api/games",
+        json={
+            "title": "Shovelware Racer",
+            "platform": "Switch",
+            "status": "inbox",
+            "cover_url": "/covers/abcdef0123456789.jpg",
+            "external_source": "igdb",
+            "external_id": "4242",
+        },
+    ).json()
+    before_total = client.get("/api/stats").json()["total_games"]
+
+    # Skip deletes from games, deletes unused cover file, and adds to ignored_games
+    skip_res = client.post(f"/api/games/{created['id']}/skip")
+    assert skip_res.status_code == 200
+    ignored_row = skip_res.json()["ignored"]
+    assert ignored_row["title"] == "Shovelware Racer"
+    assert not cover_file.exists()
+
+    after_stats = client.get("/api/stats").json()
+    assert after_stats["total_games"] == before_total - 1
+    assert all(g["id"] != created["id"] for g in client.get("/api/games").json())
+
+    # Routine import deduplicates against ignored_games by title AND by (external_source, external_id)
+    imp = client.post(
+        "/api/import",
+        json={
+            "target_status": "inbox",
+            "games": [
+                {"title": "  shovelware   racer "},
+                {"title": "Shovelware Racer: Renamed Subtitle", "external_source": "igdb", "external_id": "4242"},
+            ],
+        },
+    ).json()
+    assert imp["inserted"] == 0
+    assert imp["skipped_duplicates"] == 2
+
+    # Restore moves it back into games
+    restored = client.post(f"/api/ignored/{ignored_row['id']}/restore", json={"status": "to_play"})
+    assert restored.status_code == 200
+    assert restored.json()["status"] == "to_play"
+    assert all(i["id"] != ignored_row["id"] for i in client.get("/api/ignored").json())
+
+    # Skip again, then manually POST /api/games auto-removes from ignored_games
+    skip2 = client.post(f"/api/games/{restored.json()['id']}/skip").json()["ignored"]
+    manual = client.post("/api/games", json={"title": "Shovelware Racer", "status": "playing"})
+    assert manual.status_code == 201
+    assert all(i["id"] != skip2["id"] for i in client.get("/api/ignored").json())
+
+    # Manual POST /api/ignored adds entry, conflicts on duplicate or existing game, and DELETE forgets it
+    assert client.post("/api/ignored", json={"title": "Shovelware Racer"}).status_code == 409
+    added_ign = client.post("/api/ignored", json={"title": "Never Show Again"})
+    assert added_ign.status_code == 201
+    ign_id = added_ign.json()["id"]
+    assert client.post("/api/ignored", json={"title": "never show again"}).status_code == 409
+    assert client.delete(f"/api/ignored/{ign_id}").status_code == 200
+    assert all(i["id"] != ign_id for i in client.get("/api/ignored").json())
+
+
+def test_v4_export_and_import_backup_roundtrip_preserves_statuses_collections_and_ignored(client: TestClient, tmp_path, monkeypatch):
+    col = client.post(
+        "/api/collections",
+        json={"name": "Sci-Fi Picks", "description": "Space games", "display_mode": "grid"},
+    ).json()
+    client.post(
+        "/api/games",
+        json={
+            "title": "Outer Wilds",
+            "platform": "PC",
+            "status": "played",
+            "played": True,
+            "date_played": "2026-11-10",
+            "collections": [col["slug"]],
+        },
+    )
+    backup = client.get("/api/export").json()
+    assert backup["schema_version"] == 4
+    assert len(backup["ignored_games"]) >= 2
+
+    # Import backup into a brand-new empty DB via POST /api/import (no ?target_status override)
+    restore_db = tmp_path / "restored.db"
+    monkeypatch.setenv("GAME_TRACKER_DB", str(restore_db))
+    monkeypatch.delenv("GAME_TRACKER_SEED_ON_EMPTY", raising=False)
+    with TestClient(app) as fresh:
+        res = fresh.post("/api/import", json=backup)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["inserted"] == backup["counts"]["total_games"]
+        assert body["ignored_inserted"] == len(backup["ignored_games"])
+
+        restored_stats = fresh.get("/api/stats").json()
+        assert restored_stats["total_games"] == backup["counts"]["total_games"]
+        assert restored_stats["played"] == 1
+        assert restored_stats["skipped"] == len(backup["ignored_games"])
+        scifi = next(c for c in restored_stats["collections"] if c["slug"] == col["slug"])
+        assert scifi["display_mode"] == "grid"
+        assert scifi["description"] == "Space games"
+
+
 # --- Cover Art Tests ---
 
 _TINY_PNG = (

@@ -450,6 +450,8 @@ def _attach_existing_games(
 
     placeholders = ",".join("?" for _ in norm_titles)
     existing_by_norm: dict[str, dict[str, Any]] = {}
+    ignored_by_norm: dict[str, dict[str, Any]] = {}
+    ignored_by_ext: dict[tuple[str, str], dict[str, Any]] = {}
     with get_conn(db_path) as conn:
         rows = conn.execute(
             f"""
@@ -469,9 +471,59 @@ def _attach_existing_games(
                     "status": r["status"],
                 }
 
+        ig_rows = conn.execute(
+            f"""
+            SELECT id, title, normalized_title, edition_key, external_source, external_id
+            FROM ignored_games
+            WHERE normalized_title IN ({placeholders})
+            ORDER BY CASE WHEN edition_key = '' THEN 0 ELSE 1 END, id ASC
+            """,
+            norm_titles,
+        ).fetchall()
+        for r in ig_rows:
+            nt = r["normalized_title"]
+            entry = {
+                "id": None,
+                "ignored_id": r["id"],
+                "title": r["title"],
+                "status": "skipped",
+            }
+            if nt not in ignored_by_norm:
+                ignored_by_norm[nt] = entry
+            if r["external_source"] and r["external_id"]:
+                ignored_by_ext[(r["external_source"], r["external_id"])] = entry
+
+        ext_pairs = list(
+            {
+                (str(c["external_source"]), str(c["external_id"]))
+                for c in candidates
+                if c.get("external_source") and c.get("external_id")
+            }
+        )
+        for src, eid in ext_pairs:
+            if (src, eid) in ignored_by_ext:
+                continue
+            r = conn.execute(
+                "SELECT id, title FROM ignored_games WHERE external_source = ? AND external_id = ?",
+                (src, eid),
+            ).fetchone()
+            if r is not None:
+                ignored_by_ext[(src, eid)] = {
+                    "id": None,
+                    "ignored_id": r["id"],
+                    "title": r["title"],
+                    "status": "skipped",
+                }
+
     for cand in candidates:
         nt = normalize_title(cand.get("title") or "")
-        cand["existing_game"] = existing_by_norm.get(nt)
+        ext_key = (str(cand.get("external_source") or ""), str(cand.get("external_id") or ""))
+        if nt in existing_by_norm:
+            cand["existing_game"] = existing_by_norm[nt]
+        elif ext_key[0] and ext_key[1] and ext_key in ignored_by_ext:
+            cand["existing_game"] = ignored_by_ext[ext_key]
+        else:
+            cand["existing_game"] = ignored_by_norm.get(nt)
 
 
 def search_game_metadata(

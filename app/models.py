@@ -64,6 +64,17 @@ class CollectionUpdate(BaseModel):
     sort_order: int | None = None
 
 
+class IgnoredCreate(BaseModel):
+    title: str = Field(..., min_length=1)
+    edition_key: str | None = ""
+    external_source: str | None = None
+    external_id: str | None = None
+
+
+class IgnoredRestore(BaseModel):
+    status: GameStatus = "inbox"
+
+
 class ImportResult(BaseModel):
     inserted: int
     skipped_duplicates: int
@@ -71,6 +82,8 @@ class ImportResult(BaseModel):
     inserted_titles: list[str]
     duplicate_titles: list[str]
     error_details: list[str]
+    ignored_inserted: int = 0
+    scans_inserted: int = 0
 
 
 class CoverFetchRequest(BaseModel):

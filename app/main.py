@@ -49,6 +49,8 @@ from app.models import (
     CoverFetchRequest,
     GameCreate,
     GameUpdate,
+    IgnoredCreate,
+    IgnoredRestore,
 )
 from app.seed import seed_database
 
@@ -211,6 +213,19 @@ def api_create_game(payload: GameCreate) -> dict[str, Any]:
                 (game_id, col_row["id"]),
             )
 
+        # Manual add explicitly un-ignores any matching tombstone in ignored_games.
+        ext_src = clean_str(payload.external_source)
+        ext_id = clean_str(payload.external_id)
+        conn.execute(
+            "DELETE FROM ignored_games WHERE normalized_title = ? AND edition_key = ?",
+            (norm_title, edition_key),
+        )
+        if ext_src and ext_id:
+            conn.execute(
+                "DELETE FROM ignored_games WHERE external_source = ? AND external_id = ?",
+                (ext_src, ext_id),
+            )
+
         game = fetch_game_dict(conn, game_id)
         assert game is not None
     if not clean_str(game.get("cover_url")):
@@ -353,6 +368,17 @@ def api_update_game(game_id: int, payload: GameUpdate) -> dict[str, Any]:
         if "cover_url" in updates and current["cover_url"] and current["cover_url"] != field_values["cover_url"]:
             delete_unused_cover_file(conn, current["cover_url"], exclude_game_id=game_id)
 
+        # Renaming or updating external_id also clears any matching tombstone in ignored_games.
+        conn.execute(
+            "DELETE FROM ignored_games WHERE normalized_title = ? AND edition_key = ?",
+            (new_norm_title, new_edition_key),
+        )
+        if field_values["external_source"] and field_values["external_id"]:
+            conn.execute(
+                "DELETE FROM ignored_games WHERE external_source = ? AND external_id = ?",
+                (field_values["external_source"], field_values["external_id"]),
+            )
+
         game = fetch_game_dict(conn, game_id)
         assert game is not None
         return game
@@ -368,6 +394,176 @@ def api_delete_game(game_id: int) -> dict[str, Any]:
         conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
         delete_unused_cover_file(conn, old_cover_url)
         return {"deleted": True, "id": game_id, "title": row["title"]}
+
+
+@app.post("/api/games/{game_id}/skip")
+def api_skip_game(game_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Game not found.")
+        today = today_iso()
+        conn.execute(
+            """
+            INSERT INTO ignored_games (
+                title, normalized_title, edition_key, external_source, external_id, date_skipped
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (normalized_title, edition_key) DO UPDATE SET
+                title = excluded.title,
+                external_source = COALESCE(excluded.external_source, ignored_games.external_source),
+                external_id = COALESCE(excluded.external_id, ignored_games.external_id),
+                date_skipped = excluded.date_skipped
+            """,
+            (
+                row["title"],
+                row["normalized_title"],
+                row["edition_key"],
+                row["external_source"],
+                row["external_id"],
+                today,
+            ),
+        )
+        ignored_row = conn.execute(
+            "SELECT * FROM ignored_games WHERE normalized_title = ? AND edition_key = ?",
+            (row["normalized_title"], row["edition_key"]),
+        ).fetchone()
+        old_cover_url = row["cover_url"]
+        conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
+        delete_unused_cover_file(conn, old_cover_url)
+        assert ignored_row is not None
+        return {
+            "ignored": dict(ignored_row),
+            "deleted_game_id": game_id,
+        }
+
+
+# --- Ignored Games (Lightweight Skipped Blocklist) ---
+
+
+@app.get("/api/ignored")
+def api_list_ignored(q: str | None = Query(default=None)) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            rows = conn.execute(
+                """
+                SELECT * FROM ignored_games
+                WHERE title LIKE ? COLLATE NOCASE
+                ORDER BY date_skipped DESC, normalized_title ASC
+                """,
+                (like,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM ignored_games ORDER BY date_skipped DESC, normalized_title ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+@app.post("/api/ignored", status_code=status.HTTP_201_CREATED)
+def api_create_ignored(payload: IgnoredCreate) -> dict[str, Any]:
+    title = clean_str(payload.title)
+    if not title:
+        raise HTTPException(status_code=422, detail="Title cannot be blank.")
+    norm_title = normalize_title(title)
+    edition_key = normalize_edition_key(payload.edition_key)
+
+    with get_conn() as conn:
+        existing_game = conn.execute(
+            "SELECT id, title FROM games WHERE normalized_title = ? AND edition_key = ?",
+            (norm_title, edition_key),
+        ).fetchone()
+        if existing_game is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f'"{existing_game["title"]}" is already in your library. Use /api/games/{existing_game["id"]}/skip to skip it.',
+            )
+        existing_ignored = conn.execute(
+            "SELECT id, title FROM ignored_games WHERE normalized_title = ? AND edition_key = ?",
+            (norm_title, edition_key),
+        ).fetchone()
+        if existing_ignored is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f'"{existing_ignored["title"]}" is already in Skipped.',
+            )
+        cur = conn.execute(
+            """
+            INSERT INTO ignored_games (
+                title, normalized_title, edition_key, external_source, external_id, date_skipped
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                title,
+                norm_title,
+                edition_key,
+                clean_str(payload.external_source),
+                clean_str(payload.external_id),
+                today_iso(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM ignored_games WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+        assert row is not None
+        return dict(row)
+
+
+@app.post("/api/ignored/{ignored_id}/restore")
+def api_restore_ignored(ignored_id: int, payload: IgnoredRestore | None = None) -> dict[str, Any]:
+    body = payload or IgnoredRestore()
+    target_status = body.status
+    today = today_iso()
+    played_val = 1 if target_status == "played" else 0
+    date_played = today if target_status == "played" else None
+
+    with get_conn() as conn:
+        ign = conn.execute("SELECT * FROM ignored_games WHERE id = ?", (ignored_id,)).fetchone()
+        if ign is None:
+            raise HTTPException(status_code=404, detail="Ignored game not found.")
+        conflict = conn.execute(
+            "SELECT id, title FROM games WHERE normalized_title = ? AND edition_key = ?",
+            (ign["normalized_title"], ign["edition_key"]),
+        ).fetchone()
+        if conflict is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f'"{conflict["title"]}" already exists in your library.',
+            )
+        cur = conn.execute(
+            """
+            INSERT INTO games (
+                title, normalized_title, edition_key, source_batch,
+                status, played, date_played, external_source, external_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ign["title"],
+                ign["normalized_title"],
+                ign["edition_key"],
+                f"Restored from Skipped – {today}",
+                target_status,
+                played_val,
+                date_played,
+                ign["external_source"],
+                ign["external_id"],
+            ),
+        )
+        new_game_id = int(cur.lastrowid)
+        conn.execute("DELETE FROM ignored_games WHERE id = ?", (ignored_id,))
+        game = fetch_game_dict(conn, new_game_id)
+        assert game is not None
+
+    backfill_manager.enqueue_background_fetch(get_db_path(), [new_game_id])
+    return game
+
+
+@app.delete("/api/ignored/{ignored_id}")
+def api_delete_ignored(ignored_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, title FROM ignored_games WHERE id = ?", (ignored_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Ignored game not found.")
+        conn.execute("DELETE FROM ignored_games WHERE id = ?", (ignored_id,))
+        return {"deleted": True, "id": ignored_id, "title": row["title"]}
 
 
 # --- Covers ---
@@ -657,6 +853,13 @@ async def api_import_json(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
 
+    is_backup_restore = (
+        isinstance(body, dict)
+        and "exported_at" in body
+        and "target_status" not in body
+        and target_status is None
+    )
+
     if isinstance(body, list):
         rows = body
         eff_batch = source_batch
@@ -671,7 +874,9 @@ async def api_import_json(
             )
         rows = body["games"]
         eff_batch = body.get("source_batch") if "source_batch" in body else source_batch
-        if target_status is not None:
+        if is_backup_restore:
+            eff_status = "inbox"
+        elif target_status is not None:
             eff_status = None if target_status == "" else target_status
         elif "target_status" in body:
             raw_st = body.get("target_status")
@@ -686,6 +891,25 @@ async def api_import_json(
     inserted_ids: list[int] = []
     try:
         with get_conn() as conn:
+            if is_backup_restore and isinstance(body, dict):
+                for col in body.get("collections") or []:
+                    if not isinstance(col, dict):
+                        continue
+                    c_name = clean_str(col.get("name"))
+                    if not c_name:
+                        continue
+                    c_slug = slugify(clean_str(col.get("slug")) or c_name)
+                    c_desc = clean_str(col.get("description"))
+                    c_mode = col.get("display_mode") if col.get("display_mode") in {"table", "grid"} else "table"
+                    c_order = int(col.get("sort_order", 0) or 0)
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO collections (slug, name, description, display_mode, sort_order)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (c_slug, c_name, c_desc, c_mode, c_order),
+                    )
+
             result = import_games(
                 conn,
                 rows,
@@ -693,8 +917,50 @@ async def api_import_json(
                 target_status=eff_status,
                 target_collection=eff_collection,
                 tag_existing_with_collection=eff_tag_existing,
+                preserve_row_status=is_backup_restore,
                 out_inserted_ids=inserted_ids,
             )
+
+            if is_backup_restore and isinstance(body, dict):
+                ign_added = 0
+                for ign in body.get("ignored_games") or []:
+                    if not isinstance(ign, dict):
+                        continue
+                    ititle = clean_str(ign.get("title"))
+                    if not ititle:
+                        continue
+                    inorm = normalize_title(ititle)
+                    ied = normalize_edition_key(ign.get("edition_key"))
+                    iext_src = clean_str(ign.get("external_source"))
+                    iext_id = clean_str(ign.get("external_id"))
+                    if conn.execute(
+                        "SELECT 1 FROM games WHERE normalized_title = ? AND edition_key = ?",
+                        (inorm, ied),
+                    ).fetchone():
+                        continue
+                    if iext_src and iext_id and conn.execute(
+                        "SELECT 1 FROM games WHERE external_source = ? AND external_id = ?",
+                        (iext_src, iext_id),
+                    ).fetchone():
+                        continue
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO ignored_games (
+                            title, normalized_title, edition_key, external_source, external_id, date_skipped
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ititle,
+                            inorm,
+                            ied,
+                            iext_src,
+                            iext_id,
+                            clean_str(ign.get("date_skipped")) or today_iso(),
+                        ),
+                    )
+                    if cur.rowcount > 0:
+                        ign_added += 1
+                result["ignored_inserted"] = result.get("ignored_inserted", 0) + ign_added
     except CollectionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -741,9 +1007,16 @@ def api_export() -> JSONResponse:
     with get_conn() as conn:
         games = fetch_games_list(conn)
         stats = compute_stats(conn)
+        ignored_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, title, normalized_title, edition_key, external_source, external_id, date_skipped, created_at "
+                "FROM ignored_games ORDER BY date_skipped DESC, normalized_title ASC"
+            ).fetchall()
+        ]
     payload = {
         "exported_at": today_iso(),
-        "schema_version": 1,
+        "schema_version": 4,
         "counts": {
             "total_games": stats["total_games"],
             "inbox": stats["inbox"],
@@ -756,6 +1029,7 @@ def api_export() -> JSONResponse:
         },
         "collections": stats["collections"],
         "games": games,
+        "ignored_games": ignored_rows,
     }
     filename = f"nintendo-game-tracker-backup-{today_iso()}.json"
     return JSONResponse(
