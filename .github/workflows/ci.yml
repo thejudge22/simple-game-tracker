@@ -31,4 +31,4 @@ jobs:
         run: node --check static/app.js
 
       - name: Run pytest suite
-        run: pytest -v
+        run: python -m pytest -v
