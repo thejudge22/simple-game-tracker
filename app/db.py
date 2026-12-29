@@ -10,6 +10,10 @@ from datetime import date
 from pathlib import Path
 from typing import Iterator
 
+from app.config import load_dotenv_if_present
+
+load_dotenv_if_present()
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "nintendo_games.db"
 DEFAULT_SEED_PATH = PROJECT_ROOT / "seed_data.json"
