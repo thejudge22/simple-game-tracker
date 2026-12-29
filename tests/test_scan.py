@@ -412,3 +412,15 @@ def test_scan_cli_and_export_roundtrip(scan_client, tmp_path, monkeypatch):
         assert len(restored_scans) == 1
         assert restored_scans[0]["name"] == "Switch Radar"
         assert restored_scans[0]["target_collection"]["slug"] == col["slug"]
+
+
+def test_scans_dialog_html_structure_and_accessibility_attributes(scan_client):
+    client, _db_file = scan_client
+    html = client.get("/").text
+    assert 'id="btn-open-scans"' in html
+    assert 'id="scans-dialog"' in html
+    assert 'closedby="any"' in html
+    assert 'aria-labelledby="scans-dialog-title"' in html
+    assert 'id="scan-editor-form"' in html
+    assert 'id="btn-preview-scan"' in html
+    assert 'id="scan-preview-results"' in html

@@ -155,6 +155,44 @@ const els = {
   confirmDialogTitle: document.getElementById("confirm-dialog-title"),
   confirmDialogMessage: document.getElementById("confirm-dialog-message"),
   confirmDialogOk: document.getElementById("confirm-dialog-ok"),
+  // Scans dialog
+  btnOpenScans: document.getElementById("btn-open-scans"),
+  scansDialog: document.getElementById("scans-dialog"),
+  scansSetupBanner: document.getElementById("scans-setup-banner"),
+  scansError: document.getElementById("scans-error"),
+  scansListView: document.getElementById("scans-list-view"),
+  scansListContainer: document.getElementById("scans-list-container"),
+  btnNewScan: document.getElementById("btn-new-scan"),
+  scanEditorForm: document.getElementById("scan-editor-form"),
+  scanEditorHeading: document.getElementById("scan-editor-heading"),
+  btnScanBack: document.getElementById("btn-scan-back"),
+  scanName: document.getElementById("scan-name"),
+  scanEnabled: document.getElementById("scan-enabled"),
+  scanPlatformSearch: document.getElementById("scan-platform-search"),
+  scanPlatformsKnown: document.getElementById("scan-platforms-known"),
+  scanPlatformsOther: document.getElementById("scan-platforms-other"),
+  scanPastDays: document.getElementById("scan-past-days"),
+  scanFutureDays: document.getElementById("scan-future-days"),
+  scanNewlyAddedEnabled: document.getElementById("scan-newly-added-enabled"),
+  scanNewlyAddedDays: document.getElementById("scan-newly-added-days"),
+  scanRegions: document.getElementById("scan-regions"),
+  scanGameTypes: document.getElementById("scan-game-types"),
+  scanGameModes: document.getElementById("scan-game-modes"),
+  scanGenresChips: document.getElementById("scan-genres-chips"),
+  scanThemesChips: document.getElementById("scan-themes-chips"),
+  scanMinHypes: document.getElementById("scan-min-hypes"),
+  scanScheduleMode: document.getElementById("scan-schedule-mode"),
+  scanScheduleCustomWrap: document.getElementById("scan-schedule-custom-wrap"),
+  scanScheduleDays: document.getElementById("scan-schedule-days"),
+  scanTitleExclude: document.getElementById("scan-title-exclude"),
+  scanTargetStatus: document.getElementById("scan-target-status"),
+  scanTargetCollection: document.getElementById("scan-target-collection"),
+  scanTagExisting: document.getElementById("scan-tag-existing"),
+  scanFetchCovers: document.getElementById("scan-fetch-covers"),
+  btnPreviewScan: document.getElementById("btn-preview-scan"),
+  btnSaveAndRunScan: document.getElementById("btn-save-and-run-scan"),
+  btnSaveScan: document.getElementById("btn-save-scan"),
+  scanPreviewResults: document.getElementById("scan-preview-results"),
 };
 
 // --- Utilities ---
@@ -2457,6 +2495,7 @@ function wireEvents() {
   document.getElementById("btn-add-game").addEventListener("click", () => openGameDialog(null));
   els.btnFetchCovers.addEventListener("click", handleStartBackfill);
   els.btnStopBackfill.addEventListener("click", handleStopBackfill);
+  if (els.btnOpenScans) els.btnOpenScans.addEventListener("click", openScansDialog);
   document.getElementById("btn-open-import").addEventListener("click", openImportDialog);
   document.getElementById("btn-new-collection").addEventListener("click", () => openCollectionDialog(null));
   els.btnEditCollection.addEventListener("click", () => {
@@ -2622,11 +2661,542 @@ function wireEvents() {
       ? `Selected: ${file.name}`
       : "Matches the weekly Monday JSON contract or spreadsheet CSV aliases";
   });
+  wireScansEvents();
   els.importForm.addEventListener("submit", handleImportSubmit);
 
   // Collection form events
   els.collectionForm.addEventListener("submit", handleCollectionSubmit);
   els.btnDeleteCollection.addEventListener("click", handleDeleteCollection);
+}
+
+// --- Release Scans Dialog ---
+
+const scansState = {
+  options: null,
+  scans: [],
+  editingId: null,
+  genreStates: new Map(), // id -> 'include' | 'exclude'
+  themeStates: new Map(), // id -> 'include' | 'exclude'
+};
+
+function clearScansError() {
+  els.scansError.hidden = true;
+  els.scansError.textContent = "";
+}
+
+function showScansError(msg) {
+  els.scansError.textContent = msg;
+  els.scansError.hidden = false;
+}
+
+function formatScanSchedule(days) {
+  if (!days) return "Manual only";
+  if (days === 1) return "Daily";
+  if (days === 7) return "Weekly";
+  return `Every ${days} days`;
+}
+
+async function openScansDialog() {
+  clearScansError();
+  els.scanEditorForm.hidden = true;
+  els.scansListView.hidden = false;
+  els.scanPreviewResults.hidden = true;
+  els.scanPreviewResults.replaceChildren();
+
+  const enabled = Boolean(state.stats && state.stats.scans_enabled);
+  els.scansSetupBanner.hidden = enabled;
+  els.btnNewScan.disabled = !enabled;
+
+  els.scansDialog.showModal();
+  await loadScansList();
+}
+
+async function ensureScanOptions() {
+  if (scansState.options) return scansState.options;
+  scansState.options = await apiFetch("/api/scan-options");
+  return scansState.options;
+}
+
+async function loadScansList() {
+  try {
+    scansState.scans = await apiFetch("/api/scans");
+    renderScansList();
+  } catch (err) {
+    showScansError(err.message);
+  }
+}
+
+function renderScansList() {
+  els.scansListContainer.replaceChildren();
+  const enabled = Boolean(state.stats && state.stats.scans_enabled);
+  if (scansState.scans.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "scans-intro";
+    empty.textContent = "No scans yet. Create one to pull upcoming games from IGDB into your Inbox.";
+    els.scansListContainer.appendChild(empty);
+    return;
+  }
+
+  for (const scan of scansState.scans) {
+    const card = document.createElement("div");
+    card.className = "scan-card";
+
+    const top = document.createElement("div");
+    top.className = "scan-card-top";
+
+    const info = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "scan-card-title";
+    title.textContent = scan.name + (scan.enabled ? "" : " (disabled)");
+
+    const meta = document.createElement("div");
+    meta.className = "scan-card-meta";
+    const lastRunText = scan.last_run
+      ? `Last run: ${scan.last_run.status} (${scan.last_run.inserted} added, ${scan.last_run.skipped_duplicates} dupes)`
+      : "Never run";
+    const colText = scan.target_collection
+      ? ` → ${scan.target_collection.name}`
+      : scan.target_collection_id
+      ? " → (Target collection was deleted)"
+      : "";
+    meta.textContent = `${formatScanSchedule(scan.schedule_days)} · ${lastRunText}${colText}`;
+    info.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "scan-card-actions";
+
+    const toggleBtn = makeActionBtn(scan.enabled ? "Disable" : "Enable", "btn btn-sm btn-ghost", async () => {
+      try {
+        await apiFetch(`/api/scans/${scan.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: !scan.enabled }),
+        });
+        await loadScansList();
+      } catch (err) {
+        showScansError(err.message);
+      }
+    });
+
+    const runBtn = makeActionBtn("Run", "btn btn-sm btn-primary", async () => {
+      clearScansError();
+      runBtn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/scans/${scan.id}/run`, { method: "POST" });
+        if (res.status === "error") {
+          showScansError(`Scan "${scan.name}" failed: ${res.error_message || "Unknown error"}`);
+        } else {
+          showToast(`Scan '${scan.name}': ${res.inserted} added, ${res.skipped_duplicates} already in library.`);
+          await refreshAll();
+        }
+        await loadScansList();
+      } catch (err) {
+        showScansError(err.message);
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+    runBtn.disabled = !enabled;
+
+    const previewBtn = makeActionBtn("Preview", "btn btn-sm", async () => {
+      clearScansError();
+      previewBtn.disabled = true;
+      try {
+        const prev = await apiFetch(`/api/scans/${scan.id}/preview`, { method: "POST" });
+        await openScanEditor(scan);
+        renderScanPreviewResults(prev);
+      } catch (err) {
+        showScansError(err.message);
+      } finally {
+        previewBtn.disabled = false;
+      }
+    });
+    previewBtn.disabled = !enabled;
+
+    const exportLink = document.createElement("a");
+    exportLink.className = "btn btn-sm";
+    exportLink.textContent = "Export";
+    exportLink.href = `/api/scans/${scan.id}/export`;
+    exportLink.download = "";
+    if (!enabled) exportLink.setAttribute("aria-disabled", "true");
+
+    const runsPanel = document.createElement("div");
+    runsPanel.className = "scan-runs-panel";
+    runsPanel.hidden = true;
+
+    const historyBtn = makeActionBtn("History", "btn btn-sm btn-ghost", async () => {
+      if (!runsPanel.hidden) {
+        runsPanel.hidden = true;
+        return;
+      }
+      try {
+        const runs = await apiFetch(`/api/scans/${scan.id}/runs?limit=20`);
+        runsPanel.replaceChildren();
+        if (runs.length === 0) {
+          const empty = document.createElement("span");
+          empty.className = "scan-card-meta";
+          empty.textContent = "No runs recorded yet.";
+          runsPanel.appendChild(empty);
+        } else {
+          for (const r of runs) {
+            const row = document.createElement("div");
+            row.className = "scan-run-row";
+            row.textContent = `${r.started_at} · ${r.trigger} · ${r.status} · +${r.inserted} / ${r.skipped_duplicates} dupes${r.error_message ? ` · ${r.error_message}` : ""}`;
+            if (Array.isArray(r.inserted_titles) && r.inserted_titles.length > 0) {
+              const titles = document.createElement("div");
+              titles.className = "scan-card-meta";
+              titles.textContent = `Added: ${r.inserted_titles.join(", ")}`;
+              row.appendChild(titles);
+            }
+            runsPanel.appendChild(row);
+          }
+        }
+        runsPanel.hidden = false;
+      } catch (err) {
+        showScansError(err.message);
+      }
+    });
+
+    const editBtn = makeActionBtn("Edit", "btn btn-sm", () => openScanEditor(scan));
+    editBtn.disabled = !enabled;
+
+    const delBtn = makeActionBtn("Delete", "btn btn-sm btn-danger-outline", async () => {
+      const ok = await confirmAction({
+        title: "Delete Scan",
+        message: `Delete saved scan "${scan.name}" and its run history? Games in your library will not be affected.`,
+        okLabel: "Delete",
+      });
+      if (!ok) return;
+      try {
+        await apiFetch(`/api/scans/${scan.id}`, { method: "DELETE" });
+        await loadScansList();
+      } catch (err) {
+        showScansError(err.message);
+      }
+    });
+
+    actions.append(toggleBtn, runBtn, previewBtn, exportLink, historyBtn, editBtn, delBtn);
+    top.append(info, actions);
+    card.append(top, runsPanel);
+    els.scansListContainer.appendChild(card);
+  }
+}
+
+function renderCheckboxGroup(container, items, selectedIds, searchFilter = "") {
+  container.replaceChildren();
+  const q = searchFilter.trim().toLowerCase();
+  const selected = new Set(selectedIds || []);
+  for (const item of items) {
+    if (q && !item.name.toLowerCase().includes(q) && !(item.abbreviation || "").toLowerCase().includes(q)) {
+      if (!selected.has(item.id)) continue;
+    }
+    const label = document.createElement("label");
+    label.className = "checkbox-field";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = String(item.id);
+    cb.checked = selected.has(item.id);
+    const span = document.createElement("span");
+    span.textContent = item.name;
+    label.append(cb, span);
+    container.appendChild(label);
+  }
+}
+
+function renderTriChips(container, items, stateMap) {
+  container.replaceChildren();
+  for (const item of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "scan-chip";
+    btn.textContent = item.name;
+    btn.dataset.itemId = String(item.id);
+    const current = stateMap.get(item.id) || "any";
+    btn.dataset.tri = current;
+    btn.addEventListener("click", () => {
+      const cur = stateMap.get(item.id) || "any";
+      const next = cur === "any" ? "include" : cur === "include" ? "exclude" : "any";
+      if (next === "any") stateMap.delete(item.id);
+      else stateMap.set(item.id, next);
+      btn.dataset.tri = next;
+    });
+    container.appendChild(btn);
+  }
+}
+
+async function openScanEditor(scan = null) {
+  clearScansError();
+  els.scanPreviewResults.hidden = true;
+  els.scanPreviewResults.replaceChildren();
+
+  let options;
+  try {
+    options = await ensureScanOptions();
+  } catch (err) {
+    showScansError(err.message);
+    return;
+  }
+
+  scansState.editingId = scan ? scan.id : null;
+  scansState.genreStates.clear();
+  scansState.themeStates.clear();
+
+  const filters = (scan && scan.filters) || {};
+  for (const id of filters.genre_ids_any || []) scansState.genreStates.set(id, "include");
+  for (const id of filters.genre_ids_none || []) scansState.genreStates.set(id, "exclude");
+  for (const id of filters.theme_ids_any || []) scansState.themeStates.set(id, "include");
+  for (const id of filters.theme_ids_none || []) scansState.themeStates.set(id, "exclude");
+
+  els.scanEditorHeading.textContent = scan ? `Edit Scan: ${scan.name}` : "New Scan";
+  els.scanName.value = scan ? scan.name : "";
+  els.scanEnabled.checked = scan ? Boolean(scan.enabled) : true;
+  els.scanPlatformSearch.value = "";
+  els.scanPastDays.value = String((filters.window && filters.window.past_days) ?? 0);
+  els.scanFutureDays.value = String((filters.window && filters.window.future_days) ?? 90);
+  els.scanNewlyAddedEnabled.checked = Boolean(filters.newly_added_days);
+  els.scanNewlyAddedDays.value = String(filters.newly_added_days || 7);
+  els.scanMinHypes.value = String(filters.min_hypes || 0);
+  els.scanTitleExclude.value = (filters.title_exclude || []).join("\n");
+  els.scanTargetStatus.value = scan ? scan.target_status || "" : "inbox";
+  els.scanTagExisting.checked = Boolean(scan && scan.tag_existing_with_collection);
+  els.scanFetchCovers.checked = scan ? Boolean(scan.fetch_covers) : true;
+
+  populateSelectKeepValue(
+    els.scanTargetCollection,
+    "None",
+    ((state.stats && state.stats.collections) || []).map((c) => [c.slug, c.name])
+  );
+  els.scanTargetCollection.value = scan && scan.target_collection ? scan.target_collection.slug : "";
+
+  const sched = scan ? scan.schedule_days : null;
+  if (!sched) {
+    els.scanScheduleMode.value = "manual";
+    els.scanScheduleCustomWrap.hidden = true;
+  } else if (sched === 1 || sched === 7) {
+    els.scanScheduleMode.value = String(sched);
+    els.scanScheduleCustomWrap.hidden = true;
+  } else {
+    els.scanScheduleMode.value = "custom";
+    els.scanScheduleDays.value = String(sched);
+    els.scanScheduleCustomWrap.hidden = false;
+  }
+
+  const knownPlats = options.platforms.filter((p) => p.known);
+  const otherPlats = options.platforms.filter((p) => !p.known);
+  renderCheckboxGroup(els.scanPlatformsKnown, knownPlats, filters.platform_ids || []);
+  renderCheckboxGroup(els.scanPlatformsOther, otherPlats, filters.platform_ids || []);
+  renderCheckboxGroup(els.scanRegions, options.release_regions, filters.release_region_ids || []);
+  renderCheckboxGroup(els.scanGameTypes, options.game_types, filters.game_type_ids || []);
+  renderCheckboxGroup(els.scanGameModes, options.game_modes, filters.game_mode_ids_any || []);
+  renderTriChips(els.scanGenresChips, options.genres, scansState.genreStates);
+  renderTriChips(els.scanThemesChips, options.themes, scansState.themeStates);
+
+  els.scansListView.hidden = true;
+  els.scanEditorForm.hidden = false;
+}
+
+function collectCheckedIds(container) {
+  return [...container.querySelectorAll('input[type="checkbox"]:checked')].map((cb) => Number(cb.value));
+}
+
+function collectScanFormPayload() {
+  const platIds = [
+    ...collectCheckedIds(els.scanPlatformsKnown),
+    ...collectCheckedIds(els.scanPlatformsOther),
+  ];
+  if (platIds.length === 0) {
+    throw new Error("Select at least one platform.");
+  }
+
+  const genreAny = [];
+  const genreNone = [];
+  for (const [id, st] of scansState.genreStates.entries()) {
+    if (st === "include") genreAny.push(id);
+    else if (st === "exclude") genreNone.push(id);
+  }
+  const themeAny = [];
+  const themeNone = [];
+  for (const [id, st] of scansState.themeStates.entries()) {
+    if (st === "include") themeAny.push(id);
+    else if (st === "exclude") themeNone.push(id);
+  }
+
+  let scheduleDays = null;
+  if (els.scanScheduleMode.value === "1" || els.scanScheduleMode.value === "7") {
+    scheduleDays = Number(els.scanScheduleMode.value);
+  } else if (els.scanScheduleMode.value === "custom") {
+    scheduleDays = Math.max(1, Number(els.scanScheduleDays.value) || 7);
+  }
+
+  const titleExclude = els.scanTitleExclude.value
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return {
+    name: els.scanName.value.trim(),
+    enabled: els.scanEnabled.checked,
+    filters: {
+      v: 1,
+      platform_ids: platIds,
+      window: {
+        past_days: Math.max(0, Number(els.scanPastDays.value) || 0),
+        future_days: Math.max(0, Number(els.scanFutureDays.value) || 0),
+      },
+      newly_added_days: els.scanNewlyAddedEnabled.checked
+        ? Math.max(1, Number(els.scanNewlyAddedDays.value) || 7)
+        : null,
+      release_region_ids: collectCheckedIds(els.scanRegions),
+      game_type_ids: collectCheckedIds(els.scanGameTypes),
+      genre_ids_any: genreAny,
+      genre_ids_none: genreNone,
+      theme_ids_any: themeAny,
+      theme_ids_none: themeNone,
+      game_mode_ids_any: collectCheckedIds(els.scanGameModes),
+      min_hypes: Math.max(0, Number(els.scanMinHypes.value) || 0),
+      title_exclude: titleExclude,
+    },
+    target_status: els.scanTargetStatus.value || null,
+    target_collection: els.scanTargetCollection.value || null,
+    tag_existing_with_collection: els.scanTagExisting.checked,
+    fetch_covers: els.scanFetchCovers.checked,
+    schedule_days: scheduleDays,
+  };
+}
+
+function renderScanPreviewResults(prev) {
+  els.scanPreviewResults.replaceChildren();
+  els.scanPreviewResults.hidden = false;
+
+  const summary = document.createElement("div");
+  summary.className = "scan-preview-summary";
+  summary.textContent = `${prev.fetched_count} fetched from IGDB → ${prev.matched_count} matched → ${prev.new.length} would add, ${prev.duplicates.length} already in library/skipped, ${prev.invalid.length} invalid`;
+  els.scanPreviewResults.appendChild(summary);
+
+  const addGroup = (heading, items, fmt) => {
+    if (!items || items.length === 0) return;
+    const sec = document.createElement("div");
+    sec.className = "scan-preview-group";
+    const h = document.createElement("h3");
+    h.textContent = `${heading} (${items.length})`;
+    const ul = document.createElement("ul");
+    ul.className = "scan-preview-list";
+    for (const item of items) {
+      const li = document.createElement("li");
+      li.textContent = fmt(item);
+      ul.appendChild(li);
+    }
+    sec.append(h, ul);
+    els.scanPreviewResults.appendChild(sec);
+  };
+
+  addGroup("Would add", prev.new, (g) => `${g.title}${g.platform ? ` (${g.platform})` : ""}${g.release_date ? ` — ${g.release_date}` : ""}`);
+  addGroup("Already in library / skipped", prev.duplicates, (d) => `${d.title} [${d.existing_status === "skipped" ? "Already skipped" : d.existing_status}]`);
+  addGroup("Invalid", prev.invalid, (i) => `${i.title || "(untitled)"} — ${i.reason}`);
+}
+
+async function runScanPreviewFromForm() {
+  clearScansError();
+  els.btnPreviewScan.disabled = true;
+  try {
+    const payload = collectScanFormPayload();
+    const prev = await apiFetch("/api/scans/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: payload.name || "Preview",
+        filters: payload.filters,
+        target_status: payload.target_status,
+        target_collection: payload.target_collection,
+      }),
+    });
+    renderScanPreviewResults(prev);
+  } catch (err) {
+    showScansError(err.message);
+  } finally {
+    els.btnPreviewScan.disabled = false;
+  }
+}
+
+async function saveScanFromForm({ runAfter = false } = {}) {
+  clearScansError();
+  let payload;
+  try {
+    payload = collectScanFormPayload();
+    if (!payload.name) throw new Error("Scan name is required.");
+  } catch (err) {
+    showScansError(err.message);
+    return;
+  }
+
+  els.btnSaveScan.disabled = true;
+  els.btnSaveAndRunScan.disabled = true;
+  try {
+    let saved;
+    if (scansState.editingId !== null) {
+      saved = await apiFetch(`/api/scans/${scansState.editingId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } else {
+      saved = await apiFetch("/api/scans", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    }
+
+    if (runAfter) {
+      const res = await apiFetch(`/api/scans/${saved.id}/run`, { method: "POST" });
+      if (res.status === "error") {
+        showScansError(`Scan "${saved.name}" failed: ${res.error_message || "Unknown error"}`);
+      } else {
+        showToast(`Scan '${saved.name}': ${res.inserted} added, ${res.skipped_duplicates} already in library.`);
+        await refreshAll();
+      }
+    } else {
+      showToast(`Saved scan "${saved.name}"`);
+    }
+
+    els.scanEditorForm.hidden = true;
+    els.scansListView.hidden = false;
+    await loadScansList();
+  } catch (err) {
+    showScansError(err.message);
+  } finally {
+    els.btnSaveScan.disabled = false;
+    els.btnSaveAndRunScan.disabled = false;
+  }
+}
+
+function wireScansEvents() {
+  if (!els.scansDialog) return;
+  els.btnNewScan.addEventListener("click", () => openScanEditor(null));
+  els.btnScanBack.addEventListener("click", () => {
+    clearScansError();
+    els.scanEditorForm.hidden = true;
+    els.scansListView.hidden = false;
+  });
+  els.scanScheduleMode.addEventListener("change", () => {
+    els.scanScheduleCustomWrap.hidden = els.scanScheduleMode.value !== "custom";
+  });
+  els.scanPlatformSearch.addEventListener("input", () => {
+    if (!scansState.options) return;
+    const q = els.scanPlatformSearch.value;
+    const curSelected = [
+      ...collectCheckedIds(els.scanPlatformsKnown),
+      ...collectCheckedIds(els.scanPlatformsOther),
+    ];
+    renderCheckboxGroup(els.scanPlatformsKnown, scansState.options.platforms.filter((p) => p.known), curSelected, q);
+    renderCheckboxGroup(els.scanPlatformsOther, scansState.options.platforms.filter((p) => !p.known), curSelected, q);
+  });
+  els.btnPreviewScan.addEventListener("click", runScanPreviewFromForm);
+  els.btnSaveAndRunScan.addEventListener("click", () => saveScanFromForm({ runAfter: true }));
+  els.scanEditorForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveScanFromForm({ runAfter: false });
+  });
 }
 
 // --- Boot ---

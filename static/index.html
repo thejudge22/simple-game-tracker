@@ -111,6 +111,7 @@
         <div class="topbar-actions">
           <button type="button" class="btn btn-primary" id="btn-add-game">+ Add Game</button>
           <button type="button" class="btn" id="btn-fetch-covers" title="Fetch missing cover art">Fetch Covers</button>
+          <button type="button" class="btn" id="btn-open-scans" title="Configure IGDB release scans">Scans</button>
           <button type="button" class="btn" id="btn-open-import">Import JSON / CSV</button>
           <a class="btn" href="/api/export" id="btn-export-json" download>Export JSON</a>
           <button type="button" class="btn-icon theme-toggle" id="btn-theme-toggle" aria-label="Toggle color theme" title="Toggle light/dark mode">
@@ -447,6 +448,198 @@
         </div>
       </div>
     </form>
+  </dialog>
+
+  <!-- Release Scans Dialog -->
+  <dialog id="scans-dialog" class="modal modal-lg" closedby="any" aria-labelledby="scans-dialog-title">
+    <div class="modal-form">
+      <div class="modal-header">
+        <h1 id="scans-dialog-title" class="modal-title">Release Scans</h1>
+        <button type="button" class="btn-icon modal-close" data-close-dialog="scans-dialog" aria-label="Close">×</button>
+      </div>
+
+      <div class="modal-body scans-modal-body">
+        <div class="scans-setup-banner" id="scans-setup-banner" hidden>
+          <h2>IGDB credentials not configured</h2>
+          <p>
+            To enable configurable upcoming-release scans, copy <code>.env.example</code> to
+            <code>.env</code>, set <code>IGDB_CLIENT_ID</code> and <code>IGDB_CLIENT_SECRET</code>,
+            and restart the server. See <code>README.md</code> for setup instructions.
+          </p>
+        </div>
+
+        <div class="form-error" id="scans-error" hidden></div>
+
+        <!-- Saved Scans List View -->
+        <section id="scans-list-view" class="scans-view">
+          <div class="scans-list-toolbar">
+            <p class="scans-intro">Pull upcoming games from IGDB into your library using your own filters.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-new-scan">+ New Scan</button>
+          </div>
+          <div id="scans-list-container" class="scans-list"></div>
+        </section>
+
+        <!-- Scan Filter Builder Editor View -->
+        <form id="scan-editor-form" class="scans-editor" hidden novalidate>
+          <div class="scans-editor-top">
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-scan-back">← Back to scans</button>
+            <h2 id="scan-editor-heading" class="scans-editor-heading">New Scan</h2>
+          </div>
+
+          <div class="form-grid">
+            <label class="form-field span-2">
+              <span>Scan Name <strong class="req">*</strong></span>
+              <input type="text" id="scan-name" required placeholder="e.g. PC &amp; Switch Upcoming">
+            </label>
+
+            <label class="checkbox-field span-2">
+              <input type="checkbox" id="scan-enabled" checked>
+              <span>Enabled (honored by schedule)</span>
+            </label>
+          </div>
+
+          <fieldset class="scan-fieldset">
+            <legend>Platforms <strong class="req">*</strong></legend>
+            <input type="search" id="scan-platform-search" class="scan-search-input" placeholder="Search platforms…" autocomplete="off">
+            <div id="scan-platforms-known" class="scan-checkbox-grid"></div>
+            <details class="scan-more-details" id="scan-platforms-more-wrap">
+              <summary>All IGDB platforms</summary>
+              <div id="scan-platforms-other" class="scan-checkbox-grid"></div>
+            </details>
+          </fieldset>
+
+          <fieldset class="scan-fieldset">
+            <legend>Release Window</legend>
+            <div class="scan-window-row">
+              <label class="scan-inline-num">
+                <span>From</span>
+                <input type="number" id="scan-past-days" min="0" value="0">
+                <span>days ago</span>
+              </label>
+              <label class="scan-inline-num">
+                <span>to</span>
+                <input type="number" id="scan-future-days" min="0" value="90">
+                <span>days ahead</span>
+              </label>
+            </div>
+            <div class="scan-window-row">
+              <label class="checkbox-field">
+                <input type="checkbox" id="scan-newly-added-enabled">
+                <span>Also include games newly added to IGDB in the last</span>
+              </label>
+              <label class="scan-inline-num">
+                <input type="number" id="scan-newly-added-days" min="1" value="7">
+                <span>days</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="scan-facet-grid">
+            <fieldset class="scan-fieldset">
+              <legend>Release Regions</legend>
+              <div id="scan-regions" class="scan-checkbox-grid compact"></div>
+            </fieldset>
+
+            <fieldset class="scan-fieldset">
+              <legend>Game Types</legend>
+              <div id="scan-game-types" class="scan-checkbox-grid compact"></div>
+            </fieldset>
+
+            <fieldset class="scan-fieldset">
+              <legend>Game Modes</legend>
+              <div id="scan-game-modes" class="scan-checkbox-grid compact"></div>
+            </fieldset>
+          </div>
+
+          <fieldset class="scan-fieldset">
+            <legend>Genres <span class="scan-legend-hint">(click to cycle: Any → Include → Exclude)</span></legend>
+            <div id="scan-genres-chips" class="scan-chip-grid"></div>
+          </fieldset>
+
+          <fieldset class="scan-fieldset">
+            <legend>Themes <span class="scan-legend-hint">(click to cycle: Any → Include → Exclude)</span></legend>
+            <div id="scan-themes-chips" class="scan-chip-grid"></div>
+          </fieldset>
+
+          <div class="form-grid">
+            <label class="form-field">
+              <span>Minimum Hype</span>
+              <input type="number" id="scan-min-hypes" min="0" value="0">
+            </label>
+
+            <label class="form-field">
+              <span>Schedule</span>
+              <select id="scan-schedule-mode">
+                <option value="manual">Manual only</option>
+                <option value="1">Daily</option>
+                <option value="7">Weekly</option>
+                <option value="custom">Every N days…</option>
+              </select>
+            </label>
+
+            <label class="form-field" id="scan-schedule-custom-wrap" hidden>
+              <span>Interval (days)</span>
+              <input type="number" id="scan-schedule-days" min="1" value="7">
+            </label>
+
+            <label class="form-field span-2">
+              <span>Exclude Title Words (one per line)</span>
+              <textarea id="scan-title-exclude" rows="2" placeholder="e.g. demo&#10;bundle"></textarea>
+            </label>
+          </div>
+
+          <fieldset class="scan-fieldset">
+            <legend>Destination</legend>
+            <div class="form-grid">
+              <label class="form-field">
+                <span>Target Status</span>
+                <select id="scan-target-status">
+                  <option value="inbox">Inbox (default)</option>
+                  <option value="to_play">To Play</option>
+                  <option value="playing">Currently Playing</option>
+                  <option value="played">Played</option>
+                  <option value="">None (Collection Only)</option>
+                </select>
+              </label>
+
+              <label class="form-field">
+                <span>Target Collection (optional)</span>
+                <select id="scan-target-collection">
+                  <option value="">None</option>
+                </select>
+              </label>
+
+              <label class="checkbox-field">
+                <input type="checkbox" id="scan-tag-existing">
+                <span>Also tag existing games with this collection</span>
+              </label>
+
+              <label class="checkbox-field">
+                <input type="checkbox" id="scan-fetch-covers" checked>
+                <span>Fetch covers for new games</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="scan-editor-actions">
+            <button type="button" class="btn" id="btn-preview-scan">Preview</button>
+            <div class="modal-footer-right">
+              <button type="button" class="btn" id="btn-save-and-run-scan">Save &amp; Run</button>
+              <button type="submit" class="btn btn-primary" id="btn-save-scan">Save Scan</button>
+            </div>
+          </div>
+
+          <div id="scan-preview-results" class="scan-preview-results" hidden></div>
+        </form>
+      </div>
+
+      <div class="modal-footer">
+        <span class="modal-footer-note">Scans never overwrite existing games or re-add skipped titles.</span>
+        <div class="modal-footer-right">
+          <button type="button" class="btn" data-close-dialog="scans-dialog">Close</button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <!-- Confirmation Dialog -->
