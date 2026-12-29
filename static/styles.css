@@ -424,7 +424,7 @@ html, body {
   flex-wrap: wrap;
 }
 
-.mobile-menu-btn {
+.btn-icon.mobile-menu-btn {
   display: none;
 }
 
@@ -1988,7 +1988,7 @@ dialog::backdrop {
     grid-template-columns: 1fr;
   }
 
-  .mobile-menu-btn {
+  .btn-icon.mobile-menu-btn {
     display: inline-flex;
   }
 
