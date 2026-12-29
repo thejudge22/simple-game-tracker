@@ -2685,6 +2685,7 @@ function wireEvents() {
 
 const scansState = {
   options: null,
+  optionsPromise: null,
   scans: [],
   editingId: null,
   genreStates: new Map(), // id -> 'include' | 'exclude'
@@ -2720,13 +2721,25 @@ async function openScansDialog() {
   els.btnNewScan.disabled = !enabled;
 
   els.scansDialog.showModal();
+  if (enabled && !scansState.options) {
+    ensureScanOptions().catch(() => {});
+  }
   await loadScansList();
 }
 
 async function ensureScanOptions() {
   if (scansState.options) return scansState.options;
-  scansState.options = await apiFetch("/api/scan-options");
-  return scansState.options;
+  if (!scansState.optionsPromise) {
+    scansState.optionsPromise = apiFetch("/api/scan-options")
+      .then((opts) => {
+        scansState.options = opts;
+        return opts;
+      })
+      .finally(() => {
+        scansState.optionsPromise = null;
+      });
+  }
+  return scansState.optionsPromise;
 }
 
 async function loadScansList() {
@@ -2869,7 +2882,7 @@ function renderScansList() {
       }
     });
 
-    const editBtn = makeActionBtn("Edit", "btn btn-sm", () => openScanEditor(scan));
+    const editBtn = makeActionBtn("Edit", "btn btn-sm", () => openScanEditor(scan, editBtn));
     editBtn.disabled = !enabled;
 
     const delBtn = makeActionBtn("Delete", "btn btn-sm btn-danger-outline", async () => {
@@ -2936,17 +2949,27 @@ function renderTriChips(container, items, stateMap) {
   }
 }
 
-async function openScanEditor(scan = null) {
+async function openScanEditor(scan = null, triggerBtn = null) {
   clearScansError();
   els.scanPreviewResults.hidden = true;
   els.scanPreviewResults.replaceChildren();
 
   let options;
+  const origLabel = triggerBtn ? triggerBtn.textContent : null;
+  if (!scansState.options && triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Loading…";
+  }
   try {
     options = await ensureScanOptions();
   } catch (err) {
     showScansError(err.message);
     return;
+  } finally {
+    if (triggerBtn && origLabel !== null) {
+      triggerBtn.textContent = origLabel;
+      triggerBtn.disabled = false;
+    }
   }
 
   scansState.editingId = scan ? scan.id : null;
@@ -3184,7 +3207,7 @@ async function saveScanFromForm({ runAfter = false } = {}) {
 
 function wireScansEvents() {
   if (!els.scansDialog) return;
-  els.btnNewScan.addEventListener("click", () => openScanEditor(null));
+  els.btnNewScan.addEventListener("click", () => openScanEditor(null, els.btnNewScan));
   els.btnScanBack.addEventListener("click", () => {
     clearScansError();
     els.scanEditorForm.hidden = true;
