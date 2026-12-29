@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
@@ -58,8 +60,11 @@ async def lifespan(_app: FastAPI):
     init_db()
     with get_conn() as conn:
         count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-    if count == 0 and DEFAULT_SEED_PATH.exists():
-        seed_database()
+    seed_override = clean_str(os.environ.get("GAME_TRACKER_SEED_ON_EMPTY"))
+    if count == 0 and seed_override:
+        seed_path = Path(seed_override)
+        if seed_path.is_file():
+            seed_database(seed_path=seed_path)
     yield
 
 
@@ -133,20 +138,14 @@ def api_create_game(payload: GameCreate) -> dict[str, Any]:
     new_status = payload.status
     new_played = bool(payload.played)
     date_played = clean_str(payload.date_played)
-    date_skipped = clean_str(payload.date_skipped)
 
     if new_status == "played" or new_played:
         new_status = "played"
         new_played = True
         if not date_played:
             date_played = today_iso()
-        date_skipped = None
     else:
         date_played = None
-        if new_status == "skipped" and not date_skipped:
-            date_skipped = today_iso()
-        elif new_status in {"inbox", "playing", "to_play", None}:
-            date_skipped = None
 
     with get_conn() as conn:
         existing = conn.execute(
@@ -173,14 +172,13 @@ def api_create_game(payload: GameCreate) -> dict[str, Any]:
                 status,
                 played,
                 date_played,
-                date_skipped,
                 notes,
                 link,
                 play_status,
                 cover_url,
                 external_source,
                 external_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title,
@@ -193,7 +191,6 @@ def api_create_game(payload: GameCreate) -> dict[str, Any]:
                 new_status,
                 1 if new_played else 0,
                 date_played,
-                date_skipped,
                 clean_str(payload.notes),
                 clean_str(payload.link),
                 payload.play_status,
@@ -268,9 +265,6 @@ def api_update_game(game_id: int, payload: GameUpdate) -> dict[str, Any]:
         new_date_played = (
             clean_str(updates["date_played"]) if "date_played" in updates else current["date_played"]
         )
-        new_date_skipped = (
-            clean_str(updates["date_skipped"]) if "date_skipped" in updates else current["date_skipped"]
-        )
 
         if "status" in updates:
             new_status = updates["status"]
@@ -278,25 +272,16 @@ def api_update_game(game_id: int, payload: GameUpdate) -> dict[str, Any]:
                 new_played = 1
                 if not new_date_played and "date_played" not in updates:
                     new_date_played = today_iso()
-                if "date_skipped" not in updates:
-                    new_date_skipped = None
             else:
                 new_played = 0
                 if "date_played" not in updates:
                     new_date_played = None
-                if "date_skipped" not in updates:
-                    if new_status == "skipped" and not new_date_skipped:
-                        new_date_skipped = today_iso()
-                    elif new_status in {"playing", "to_play", "inbox", None}:
-                        new_date_skipped = None
         elif "played" in updates:
             if updates["played"]:
                 new_status = "played"
                 new_played = 1
                 if not new_date_played and "date_played" not in updates:
                     new_date_played = today_iso()
-                if "date_skipped" not in updates:
-                    new_date_skipped = None
             else:
                 new_played = 0
                 if "date_played" not in updates:
@@ -315,7 +300,6 @@ def api_update_game(game_id: int, payload: GameUpdate) -> dict[str, Any]:
             "status": new_status,
             "played": new_played,
             "date_played": new_date_played,
-            "date_skipped": new_date_skipped,
             "notes": clean_str(updates["notes"]) if "notes" in updates else current["notes"],
             "link": clean_str(updates["link"]) if "link" in updates else current["link"],
             "play_status": updates["play_status"] if "play_status" in updates else current["play_status"],
@@ -340,7 +324,6 @@ def api_update_game(game_id: int, payload: GameUpdate) -> dict[str, Any]:
                     status = :status,
                     played = :played,
                     date_played = :date_played,
-                    date_skipped = :date_skipped,
                     notes = :notes,
                     link = :link,
                     play_status = :play_status,

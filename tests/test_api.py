@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +11,8 @@ from fastapi.testclient import TestClient
 from app.db import get_conn
 from app.main import app
 from app.seed import seed_database
+
+SEED_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "seed_fixture.json"
 
 
 @pytest.fixture()
@@ -19,9 +22,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("GAME_TRACKER_DB", str(db_file))
     monkeypatch.setenv("GAME_TRACKER_COVERS_DIR", str(covers_dir))
     monkeypatch.setenv("GAME_TRACKER_AUTO_FETCH_COVERS", "0")
+    monkeypatch.setenv("GAME_TRACKER_SKIP_DOTENV", "1")
+    monkeypatch.setenv("GAME_TRACKER_DISABLE_SCHEDULED_SCANS", "1")
     monkeypatch.delenv("IGDB_CLIENT_ID", raising=False)
     monkeypatch.delenv("IGDB_CLIENT_SECRET", raising=False)
-    seed_database(db_path=db_file)
+    seed_database(db_path=db_file, seed_path=SEED_FIXTURE_PATH)
     with TestClient(app) as c:
         yield c
 
@@ -39,64 +44,67 @@ def test_static_assets_and_root(client: TestClient):
 
 def test_seed_counts_merge_and_idempotency(tmp_path):
     db_file = tmp_path / "seed_check.db"
-    first = seed_database(db_path=db_file)
-    assert first["total_games"] == 215
-    assert first["inbox"] == 0
-    assert first["to_play"] == 48
-    assert first["skipped"] == 50
-    assert first["unassigned"] == 117
+    first = seed_database(db_path=db_file, seed_path=SEED_FIXTURE_PATH)
+    assert first["total_games"] == 6
+    assert first["inbox"] == 1
+    assert first["to_play"] == 3
+    assert first["skipped"] == 2
+    assert first["unassigned"] == 2
     assert first["collections"] == 1
-    assert first["mario_games"] == 118
-    assert first["game_collections"] == 118
+    assert first["game_collections"] == 3
 
     with get_conn(db_file) as conn:
-        lm3 = conn.execute(
-            "SELECT * FROM games WHERE normalized_title = ?", ("luigi's mansion 3",)
+        hk = conn.execute(
+            "SELECT * FROM games WHERE normalized_title = ?", ("hollow knight",)
         ).fetchone()
-        assert lm3 is not None
-        assert lm3["status"] == "to_play"
-        assert lm3["release_date"] == "2019-10-31"
-        assert lm3["source_batch"] == "GameFly Queue – Dec 2026"
-        assert lm3["link"] == "https://en.wikipedia.org/wiki/Luigi%27s_Mansion_3"
-        assert "GameFly availability: Very Low | Trapped in Last Resort hotel; rescued" == lm3["notes"]
-        notes_once = lm3["notes"]
+        assert hk is not None
+        assert hk["status"] == "to_play"
+        assert hk["release_date"] == "2018-06-12"
+        assert hk["source_batch"] == "Indie Queue – Dec 2026"
+        assert hk["link"] == "https://en.wikipedia.org/wiki/Hollow_Knight"
+        assert hk["notes"] == "Metroidvania backlog | Team Cherry classic"
+        notes_once = hk["notes"]
+        ignored = conn.execute(
+            "SELECT title FROM ignored_games ORDER BY normalized_title ASC"
+        ).fetchall()
+        assert [r["title"] for r in ignored] == ["Forspoken", "Redfall"]
 
     # Second run must be completely idempotent (no duplicate rows or repeated notes)
-    second = seed_database(db_path=db_file)
+    second = seed_database(db_path=db_file, seed_path=SEED_FIXTURE_PATH)
     assert second["inserted_this_run"] == 0
     assert second["merged_this_run"] == 0
-    assert second["total_games"] == 215
-    assert second["mario_games"] == 118
+    assert second["total_games"] == 6
+    assert second["skipped"] == 2
     with get_conn(db_file) as conn:
-        lm3_again = conn.execute(
-            "SELECT notes FROM games WHERE normalized_title = ?", ("luigi's mansion 3",)
+        hk_again = conn.execute(
+            "SELECT notes FROM games WHERE normalized_title = ?", ("hollow knight",)
         ).fetchone()
-        assert lm3_again["notes"] == notes_once
+        assert hk_again["notes"] == notes_once
 
 
 def test_stats_and_filters(client: TestClient):
     stats = client.get("/api/stats").json()
-    assert stats["total_games"] == 215
-    assert stats["inbox"] == 0
-    assert stats["to_play"] == {"total": 48, "played": 0, "remaining": 48}
-    assert stats["skipped"] == 50
-    assert stats["unassigned"] == 117
-    assert stats["collections"][0]["slug"] == "mario-games"
-    assert stats["collections"][0]["total"] == 118
+    assert stats["total_games"] == 6
+    assert stats["inbox"] == 1
+    assert stats["to_play"] == {"total": 3, "played": 0, "remaining": 3}
+    assert stats["skipped"] == 2
+    assert stats["unassigned"] == 2
+    assert stats["collections"][0]["slug"] == "favorites"
+    assert stats["collections"][0]["total"] == 3
 
     # Filter by status=unassigned
     unassigned = client.get("/api/games?status=unassigned").json()
-    assert len(unassigned) == 117
+    assert len(unassigned) == 2
 
     # Filter by collection + search
-    search = client.get("/api/games?collection=mario-games&q=luigi's mansion 3").json()
+    search = client.get("/api/games?collection=favorites&q=hollow knight").json()
     assert len(search) == 1
     assert search[0]["status"] == "to_play"
-    assert search[0]["collections"] == [{"slug": "mario-games", "name": "Mario Games"}]
+    assert search[0]["collections"] == [{"slug": "favorites", "name": "Favorites"}]
 
     # Filter by platform
     snes = client.get("/api/games?platform=SNES").json()
-    assert len(snes) > 0
+    assert len(snes) == 2
     assert all(g["platform"] == "SNES" for g in snes)
 
 
@@ -110,14 +118,14 @@ def test_import_json_object_and_bare_array_dedupe(client: TestClient):
                 "platform": "Switch 2",
                 "release_date": "2027-06-15",
                 "genre_tags": "RPG",
-                "notes": "Spotted on Nintendo Life",
+                "notes": "Spotted online",
             },
-            # Duplicate of skipped game ("Armatus") with different case/whitespace
-            {"title": "  armatus  ", "platform": "Switch 2"},
+            # Duplicate of ignored game ("Forspoken") with different case/whitespace
+            {"title": "  forspoken  ", "platform": "PS5"},
             # Duplicate of to_play game
-            {"title": "TERRANIGMA", "platform": "Switch / Switch 2"},
-            # Duplicate of collection-only Mario game
-            {"title": "super mario land 2: 6 golden coins", "platform": "GB/GBC"},
+            {"title": "CHRONO TRIGGER", "platform": "SNES"},
+            # Duplicate of collection-only Favorites game
+            {"title": "portal 2", "platform": "PC"},
             # Invalid row missing title
             {"platform": "Switch"},
         ],
@@ -132,14 +140,14 @@ def test_import_json_object_and_bare_array_dedupe(client: TestClient):
     assert len(body["duplicate_titles"]) == 3
 
     # Verify Brand New Quest landed in inbox with inherited source_batch
-    inbox = client.get("/api/games?status=inbox").json()
-    assert len(inbox) == 1
-    assert inbox[0]["title"] == "Brand New Quest"
-    assert inbox[0]["source_batch"] == "Weekly Scan – 2026-12-28"
+    bnq_rows = client.get("/api/games?status=inbox&q=Brand New Quest").json()
+    assert len(bnq_rows) == 1
+    assert bnq_rows[0]["title"] == "Brand New Quest"
+    assert bnq_rows[0]["source_batch"] == "Weekly Scan – 2026-12-28"
 
     # Bare JSON array + tag_existing_with_collection
     res2 = client.post(
-        "/api/import?target_collection=mario-games&tag_existing_with_collection=true",
+        "/api/import?target_collection=favorites&tag_existing_with_collection=true",
         json=[
             {"title": "brand new quest", "platform": "Switch 2"},
             {"title": "Second Array Game", "platform": "Switch"},
@@ -150,18 +158,18 @@ def test_import_json_object_and_bare_array_dedupe(client: TestClient):
     assert b2["inserted"] == 1
     assert b2["skipped_duplicates"] == 1
 
-    # Brand New Quest should now be tagged with mario-games without duplicating
+    # Brand New Quest should now be tagged with favorites without duplicating
     bnq = client.get("/api/games?q=Brand New Quest").json()
     assert len(bnq) == 1
-    assert any(c["slug"] == "mario-games" for c in bnq[0]["collections"])
+    assert any(c["slug"] == "favorites" for c in bnq[0]["collections"])
 
 
 def test_import_csv_with_aliases_and_dedupe(client: TestClient):
     csv_data = (
         "Game Title,Platform,Release Date,Genre / Tags,Source Batch,Notes,Link\n"
         "CSV Exclusive,Switch 2,2027-03-01,Platformer,CSV Batch,From spreadsheet,https://example.com\n"
-        "Armatus,Switch 2,,,CSV Batch,Should skip,\n"
-        "Metroid Ravenous,Switch 2,,,CSV Batch,Should skip,\n"
+        "Forspoken,PS5,,,CSV Batch,Should skip,\n"
+        "Chrono Trigger,SNES,,,CSV Batch,Should skip,\n"
     )
     res = client.post(
         "/api/import/csv",
@@ -201,16 +209,7 @@ def test_game_crud_triage_and_played_dates(client: TestClient):
     )
     assert ed.status_code == 201
 
-    # Skip sets date_skipped
     today = date.today().isoformat()
-    skipped = client.patch(f"/api/games/{gid}", json={"status": "skipped"}).json()
-    assert skipped["status"] == "skipped"
-    assert skipped["date_skipped"] == today
-
-    # Moving to to_play clears date_skipped
-    tp = client.patch(f"/api/games/{gid}", json={"status": "to_play"}).json()
-    assert tp["status"] == "to_play"
-    assert tp["date_skipped"] is None
 
     # Marking played sets status='played' and defaults date_played to today
     played = client.patch(f"/api/games/{gid}", json={"played": True}).json()
@@ -249,42 +248,42 @@ def test_game_crud_triage_and_played_dates(client: TestClient):
 
 
 def test_played_archive_collections_and_import_dedupe(client: TestClient):
-    # Mark a Mario Games collection game as played
-    lm3 = client.get("/api/games?q=luigi's mansion 3").json()[0]
-    res = client.patch(f"/api/games/{lm3['id']}", json={"played": True})
+    # Mark a Favorites collection game as played
+    hk = client.get("/api/games?q=hollow knight").json()[0]
+    res = client.patch(f"/api/games/{hk['id']}", json={"played": True})
     assert res.status_code == 200
     assert res.json()["status"] == "played"
     assert res.json()["played"] is True
 
-    # Appears in Archive -> Played and still appears in Mario Games collection
+    # Appears in Archive -> Played and still appears in Favorites collection
     played_list = client.get("/api/games?status=played").json()
     assert len(played_list) == 1
-    assert played_list[0]["title"] == "Luigi's Mansion 3"
+    assert played_list[0]["title"] == "Hollow Knight"
 
     # No longer appears in To Play
-    assert all(g["id"] != lm3["id"] for g in client.get("/api/games?status=to_play").json())
+    assert all(g["id"] != hk["id"] for g in client.get("/api/games?status=to_play").json())
 
-    # Still appears in Mario Games with played=True
-    mario_lm3 = client.get("/api/games?collection=mario-games&q=luigi's mansion 3").json()
-    assert len(mario_lm3) == 1
-    assert mario_lm3[0]["status"] == "played"
-    assert mario_lm3[0]["played"] is True
+    # Still appears in Favorites with played=True
+    fav_hk = client.get("/api/games?collection=favorites&q=hollow knight").json()
+    assert len(fav_hk) == 1
+    assert fav_hk[0]["status"] == "played"
+    assert fav_hk[0]["played"] is True
 
-    # Stats reflect played count and Mario Games played/remaining
+    # Stats reflect played count and Favorites played/remaining
     stats = client.get("/api/stats").json()
     assert stats["played"] == 1
-    assert stats["to_play"]["total"] == 47
-    mario_stats = next(c for c in stats["collections"] if c["slug"] == "mario-games")
-    assert mario_stats["total"] == 118
-    assert mario_stats["played"] == 1
-    assert mario_stats["remaining"] == 117
+    assert stats["to_play"]["total"] == 2
+    fav_stats = next(c for c in stats["collections"] if c["slug"] == "favorites")
+    assert fav_stats["total"] == 3
+    assert fav_stats["played"] == 1
+    assert fav_stats["remaining"] == 2
 
     # Unchecking played on a collection game sets status=None (stays in collection + All Games)
-    uncheck_col = client.patch(f"/api/games/{lm3['id']}", json={"played": False}).json()
+    uncheck_col = client.patch(f"/api/games/{hk['id']}", json={"played": False}).json()
     assert uncheck_col["played"] is False
     assert uncheck_col["status"] is None
     assert uncheck_col["date_played"] is None
-    assert len(client.get("/api/games?collection=mario-games&q=luigi's mansion 3").json()) == 1
+    assert len(client.get("/api/games?collection=favorites&q=hollow knight").json()) == 1
 
     # Import directly into target_status='played' and verify future dedupe skips played games
     imp1 = client.post(
@@ -328,15 +327,15 @@ def test_played_archive_collections_and_import_dedupe(client: TestClient):
     assert undated["played"] is True
     assert undated["date_played"] == date.today().isoformat()
 
-    # Collection returns games across to_play, played, skipped, and unassigned
+    # Collection returns games across to_play, playing, played, and unassigned
     col = client.post("/api/collections", json={"name": "Mixed Statuses"}).json()
     slug = col["slug"]
     g_tp = client.post("/api/games", json={"title": "Mix TP", "status": "to_play", "collections": [slug]}).json()
+    g_pg = client.post("/api/games", json={"title": "Mix PG", "status": "playing", "collections": [slug]}).json()
     g_pl = client.post("/api/games", json={"title": "Mix PL", "status": "played", "collections": [slug]}).json()
-    g_sk = client.post("/api/games", json={"title": "Mix SK", "status": "skipped", "collections": [slug]}).json()
     g_un = client.post("/api/games", json={"title": "Mix UN", "status": None, "collections": [slug]}).json()
     mixed_ids = {g["id"] for g in client.get(f"/api/games?collection={slug}").json()}
-    assert mixed_ids == {g_tp["id"], g_pl["id"], g_sk["id"], g_un["id"]}
+    assert mixed_ids == {g_tp["id"], g_pg["id"], g_pl["id"], g_un["id"]}
 
 
 def test_v1_to_v2_migration_preserves_data_and_links(tmp_path):
@@ -411,14 +410,15 @@ def test_v1_to_v2_migration_preserves_data_and_links(tmp_path):
     conn.commit()
     conn.close()
 
-    # Run v3 migration via init_db
+    # Run v4 migration via init_db
     init_db(db_file)
 
     with get_conn(db_file) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 4
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
         assert c.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 2
         assert c.execute("SELECT COUNT(*) FROM game_collections").fetchone()[0] == 2
+        assert "date_skipped" not in {r["name"] for r in c.execute("PRAGMA table_info(games)").fetchall()}
         p_row = c.execute("SELECT status, played, date_played FROM games WHERE id = 1").fetchone()
         assert p_row["status"] == "played"
         assert p_row["played"] == 1
@@ -509,15 +509,142 @@ def test_v2_to_v3_migration_preserves_data_and_links(tmp_path):
     init_db(db_file)
 
     with get_conn(db_file) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 4
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
         assert c.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 4
         assert c.execute("SELECT COUNT(*) FROM game_collections").fetchone()[0] == 4
         statuses = dict(c.execute("SELECT id, status FROM games").fetchall())
-        assert statuses == {1: "played", 2: "to_play", 3: "skipped", 4: None}
+        assert statuses == {1: "played", 2: "to_play", 3: None, 4: None}
         # Setting status='playing' must now succeed under the rebuilt CHECK constraint
         c.execute("UPDATE games SET status = 'playing' WHERE id = 2")
         assert c.execute("SELECT status FROM games WHERE id = 2").fetchone()[0] == "playing"
+
+
+def test_v3_to_v4_migration_moves_uncollected_skipped_cleans_covers_and_preserves_collected(tmp_path, monkeypatch):
+    import sqlite3
+    from app.db import get_conn, init_db
+
+    covers_dir = tmp_path / "covers"
+    covers_dir.mkdir()
+    monkeypatch.setenv("GAME_TRACKER_COVERS_DIR", str(covers_dir))
+    orphan_cover = covers_dir / "deadbeefdeadbeef.jpg"
+    kept_cover = covers_dir / "1111222233334444.jpg"
+    orphan_cover.write_bytes(b"\xff\xd8\xff\xe0test")
+    kept_cover.write_bytes(b"\xff\xd8\xff\xe0kept")
+
+    db_file = tmp_path / "v3.db"
+    raw = sqlite3.connect(str(db_file))
+    raw.executescript(
+        """
+        CREATE TABLE games (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            normalized_title TEXT NOT NULL,
+            edition_key TEXT NOT NULL DEFAULT '',
+            platform TEXT,
+            release_date TEXT,
+            genre_tags TEXT,
+            source_batch TEXT,
+            status TEXT CHECK (status IN ('inbox', 'playing', 'to_play', 'played', 'skipped') OR status IS NULL),
+            played INTEGER NOT NULL DEFAULT 0 CHECK (played IN (0, 1)),
+            date_played TEXT,
+            date_skipped TEXT,
+            notes TEXT,
+            link TEXT,
+            play_status TEXT,
+            cover_url TEXT,
+            external_source TEXT,
+            external_id TEXT,
+            created_at TEXT NOT NULL DEFAULT '2026-12-20T00:00:00Z',
+            updated_at TEXT NOT NULL DEFAULT '2026-12-21T00:00:00Z',
+            UNIQUE (normalized_title, edition_key)
+        );
+        CREATE TABLE collections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slug TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL UNIQUE,
+            description TEXT,
+            display_mode TEXT NOT NULL DEFAULT 'table',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT '2026-12-20T00:00:00Z'
+        );
+        CREATE TABLE game_collections (
+            game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+            collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+            position INTEGER,
+            added_at TEXT NOT NULL DEFAULT '2026-12-20T00:00:00Z',
+            PRIMARY KEY (game_id, collection_id)
+        );
+        INSERT INTO collections (id, slug, name) VALUES (1, 'archive-set', 'Archive Set');
+        INSERT INTO games (id, title, normalized_title, status, date_skipped, cover_url, external_source, external_id)
+            VALUES (1, 'Unwanted Shovelware', 'unwanted shovelware', 'skipped', '2026-12-22', '/covers/deadbeefdeadbeef.jpg', 'igdb', '999');
+        INSERT INTO games (id, title, normalized_title, status, date_skipped, cover_url)
+            VALUES (2, 'Collected But Skipped', 'collected but skipped', 'skipped', '2026-12-23', '/covers/1111222233334444.jpg');
+        INSERT INTO game_collections (game_id, collection_id) VALUES (2, 1);
+        INSERT INTO games (id, title, normalized_title, status) VALUES (3, 'Active Game', 'active game', 'to_play');
+        PRAGMA user_version = 3;
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    init_db(db_file)
+
+    with get_conn(db_file) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        game_cols = {r["name"] for r in conn.execute("PRAGMA table_info(games)").fetchall()}
+        assert "date_skipped" not in game_cols
+
+        games = {r["title"]: r["status"] for r in conn.execute("SELECT title, status FROM games").fetchall()}
+        assert games == {"Collected But Skipped": None, "Active Game": "to_play"}
+
+        ignored = conn.execute("SELECT * FROM ignored_games").fetchall()
+        assert len(ignored) == 1
+        assert ignored[0]["title"] == "Unwanted Shovelware"
+        assert ignored[0]["date_skipped"] == "2026-12-22"
+        assert ignored[0]["external_id"] == "999"
+
+        for tbl in ("scans", "scan_runs"):
+            assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone()
+
+    assert not orphan_cover.exists()
+    assert kept_cover.exists()
+
+
+def test_db_path_resolution_and_empty_first_boot(tmp_path, monkeypatch):
+    from app.db import DEFAULT_SEED_PATH, resolve_default_db_path
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.delenv("GAME_TRACKER_DB", raising=False)
+    monkeypatch.delenv("GAME_TRACKER_SEED_ON_EMPTY", raising=False)
+    monkeypatch.setenv("GAME_TRACKER_SKIP_DOTENV", "1")
+    monkeypatch.setenv("GAME_TRACKER_DISABLE_SCHEDULED_SCANS", "1")
+
+    assert resolve_default_db_path(data_dir) == data_dir / "games.db"
+    legacy_db = data_dir / "nintendo_games.db"
+    legacy_db.touch()
+    assert resolve_default_db_path(data_dir) == legacy_db
+    modern_db = data_dir / "games.db"
+    modern_db.touch()
+    assert resolve_default_db_path(data_dir) == modern_db
+
+    fresh_db = tmp_path / "fresh_boot.db"
+    monkeypatch.setenv("GAME_TRACKER_DB", str(fresh_db))
+    with TestClient(app) as fresh_client:
+        stats = fresh_client.get("/api/stats").json()
+        assert stats["total_games"] == 0
+        assert stats["skipped"] == 0
+        assert stats["collections"] == []
+
+    demo_db = tmp_path / "demo_boot.db"
+    monkeypatch.setenv("GAME_TRACKER_DB", str(demo_db))
+    monkeypatch.setenv("GAME_TRACKER_SEED_ON_EMPTY", str(DEFAULT_SEED_PATH))
+    with TestClient(app) as demo_client:
+        demo_stats = demo_client.get("/api/stats").json()
+        assert demo_stats["total_games"] >= 8
+        assert demo_stats["skipped"] >= 1
 
 
 def test_currently_playing_status_lifecycle_stats_import_and_export(client: TestClient):
@@ -534,7 +661,7 @@ def test_currently_playing_status_lifecycle_stats_import_and_export(client: Test
     assert game["status"] == "playing"
     assert game["played"] is False
     assert game["date_played"] is None
-    assert game["date_skipped"] is None
+    assert "date_skipped" not in game
 
     # Appears in ?status=playing and not in ?status=to_play
     playing_list = client.get("/api/games?status=playing").json()
@@ -544,14 +671,6 @@ def test_currently_playing_status_lifecycle_stats_import_and_export(client: Test
     # Reflected in stats and export counts
     assert client.get("/api/stats").json()["playing"] == 1
     assert client.get("/api/export").json()["counts"]["playing"] == 1
-
-    # Moving skipped -> playing clears date_skipped
-    sk = client.post("/api/games", json={"title": "Skipped No More", "status": "skipped"}).json()
-    assert sk["date_skipped"] == today
-    sk_to_playing = client.patch(f"/api/games/{sk['id']}", json={"status": "playing"}).json()
-    assert sk_to_playing["status"] == "playing"
-    assert sk_to_playing["date_skipped"] is None
-    assert sk_to_playing["played"] is False
 
     # Marking a playing game as played archives it with date_played=today
     now_played = client.patch(f"/api/games/{gid}", json={"played": True}).json()
@@ -565,14 +684,14 @@ def test_currently_playing_status_lifecycle_stats_import_and_export(client: Test
     assert back_playing["played"] is False
     assert back_playing["date_played"] is None
 
-    # Moving a Mario Games collection game to playing keeps it in the collection without duplicating
-    lm3 = client.get("/api/games?q=luigi's mansion 3").json()[0]
-    lm3_playing = client.patch(f"/api/games/{lm3['id']}", json={"status": "playing"}).json()
-    assert lm3_playing["status"] == "playing"
-    mario_lm3 = client.get("/api/games?collection=mario-games&q=luigi's mansion 3").json()
-    assert len(mario_lm3) == 1
-    assert mario_lm3[0]["status"] == "playing"
-    assert len(client.get("/api/games?q=luigi's mansion 3").json()) == 1
+    # Moving a Favorites collection game to playing keeps it in the collection without duplicating
+    hk = client.get("/api/games?q=hollow knight").json()[0]
+    hk_playing = client.patch(f"/api/games/{hk['id']}", json={"status": "playing"}).json()
+    assert hk_playing["status"] == "playing"
+    fav_hk = client.get("/api/games?collection=favorites&q=hollow knight").json()
+    assert len(fav_hk) == 1
+    assert fav_hk[0]["status"] == "playing"
+    assert len(client.get("/api/games?q=hollow knight").json()) == 1
 
     # Import directly into target_status='playing' and verify case-insensitive dedupe
     imp1 = client.post(
@@ -610,18 +729,18 @@ def test_collections_lifecycle_preserves_games(client: TestClient):
     slug = col.json()["slug"]
     assert slug == "2026-played"
 
-    # Pick a collection-only Mario game
-    sml2 = client.get("/api/games?q=Super Mario Land 2").json()[0]
-    assert sml2["status"] is None
+    # Pick a collection-only Favorites game
+    p2 = client.get("/api/games?q=Portal 2").json()[0]
+    assert p2["status"] is None
 
     # Add to 2026-played and also set status=to_play (no duplication)
-    linked = client.post(f"/api/collections/{slug}/games/{sml2['id']}")
+    linked = client.post(f"/api/collections/{slug}/games/{p2['id']}")
     assert linked.status_code == 200
-    assert {c["slug"] for c in linked.json()["collections"]} == {"mario-games", slug}
+    assert {c["slug"] for c in linked.json()["collections"]} == {"favorites", slug}
 
-    updated = client.patch(f"/api/games/{sml2['id']}", json={"status": "to_play"}).json()
+    updated = client.patch(f"/api/games/{p2['id']}", json={"status": "to_play"}).json()
     assert updated["status"] == "to_play"
-    assert len(client.get("/api/games?q=Super Mario Land 2").json()) == 1
+    assert len(client.get("/api/games?q=Portal 2").json()) == 1
 
     # Update collection metadata
     renamed = client.patch(f"/api/collections/{slug}", json={"name": "Played in 2026"})
@@ -631,10 +750,10 @@ def test_collections_lifecycle_preserves_games(client: TestClient):
     # Deleting collection keeps the game intact
     del_col = client.delete(f"/api/collections/{slug}")
     assert del_col.status_code == 200
-    still_there = client.get("/api/games?q=Super Mario Land 2").json()
+    still_there = client.get("/api/games?q=Portal 2").json()
     assert len(still_there) == 1
     assert still_there[0]["status"] == "to_play"
-    assert [c["slug"] for c in still_there[0]["collections"]] == ["mario-games"]
+    assert [c["slug"] for c in still_there[0]["collections"]] == ["favorites"]
 
 
 def test_export_backup(client: TestClient):
@@ -642,8 +761,8 @@ def test_export_backup(client: TestClient):
     assert resp.status_code == 200
     assert "attachment;" in resp.headers.get("content-disposition", "")
     data = resp.json()
-    assert data["counts"]["total_games"] == 215
-    assert len(data["games"]) == 215
+    assert data["counts"]["total_games"] == 6
+    assert len(data["games"]) == 6
     assert len(data["collections"]) == 1
 
 
@@ -946,25 +1065,25 @@ def test_cover_backfill_lifecycle_dedupe_and_cancel(client: TestClient, monkeypa
 
 def test_stats_includes_missing_covers_and_collection_display_mode(client: TestClient):
     stats_before = client.get("/api/stats").json()
-    assert stats_before["missing_covers"] == 215
+    assert stats_before["missing_covers"] == 6
 
-    lm3 = client.get("/api/games?q=luigi's mansion 3").json()[0]
+    hk = client.get("/api/games?q=hollow knight").json()[0]
     up = client.post(
-        f"/api/games/{lm3['id']}/cover/upload",
-        files={"file": ("lm3.png", _TINY_PNG, "image/png")},
+        f"/api/games/{hk['id']}/cover/upload",
+        files={"file": ("hk.png", _TINY_PNG, "image/png")},
     )
     assert up.status_code == 200
 
     stats_after = client.get("/api/stats").json()
-    assert stats_after["missing_covers"] == 214
+    assert stats_after["missing_covers"] == 5
 
-    patched = client.patch("/api/collections/mario-games", json={"display_mode": "grid"})
+    patched = client.patch("/api/collections/favorites", json={"display_mode": "grid"})
     assert patched.status_code == 200
     assert patched.json()["display_mode"] == "grid"
 
     stats_mode = client.get("/api/stats").json()
-    mario = next(c for c in stats_mode["collections"] if c["slug"] == "mario-games")
-    assert mario["display_mode"] == "grid"
+    fav = next(c for c in stats_mode["collections"] if c["slug"] == "favorites")
+    assert fav["display_mode"] == "grid"
 
 
 def test_metadata_search_igdb_maps_fields_platforms_dates_and_coverless(client: TestClient, monkeypatch):
@@ -976,20 +1095,20 @@ def test_metadata_search_igdb_maps_fields_platforms_dates_and_coverless(client: 
     covers.igdb_client._token = None
     covers.igdb_client._token_expires_at = 0.0
 
-    # Add a skipped game and a collection-only game to verify existing_game flags
-    skipped_game = client.post(
-        "/api/games",
-        json={"title": "Echoes of Starlight", "platform": "Switch", "status": "skipped"},
-    ).json()
+    # Add a collection-only game (and use seeded Forspoken ignored_games for skipped check)
     client.post(
         "/api/games",
         json={
             "title": "Untitled Switch 2 Project",
             "platform": "Switch 2",
             "status": None,
-            "collections": ["mario-games"],
+            "collections": ["favorites"],
         },
     )
+    to_play_game = client.post(
+        "/api/games",
+        json={"title": "Echoes of Starlight", "platform": "Switch", "status": "to_play"},
+    ).json()
 
     long_summary = (
         "Echoes of Starlight is a sweeping action adventure set across shattered celestial islands. "
@@ -1093,9 +1212,9 @@ def test_metadata_search_igdb_maps_fields_platforms_dates_and_coverless(client: 
     assert starlight["cover_preview_url"] == "https://images.igdb.com/igdb/image/upload/t_cover_big/co_starlight.jpg"
     assert starlight["cover_image_url"] == "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co_starlight.jpg"
     assert starlight["existing_game"] == {
-        "id": skipped_game["id"],
+        "id": to_play_game["id"],
         "title": "Echoes of Starlight",
-        "status": "skipped",
+        "status": "to_play",
     }
 
     # Coverless TBD game is still returned

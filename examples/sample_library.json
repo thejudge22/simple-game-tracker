@@ -1,0 +1,123 @@
+{
+  "schema_version": 4,
+  "collections": [
+    {
+      "slug": "favorites",
+      "name": "Favorites",
+      "description": "Standout multi-platform classics worth revisiting."
+    }
+  ],
+  "games": [
+    {
+      "title": "Baldur's Gate 3",
+      "platform": "PC",
+      "release_date": "2023-08-03",
+      "genre_tags": "RPG / Turn-based",
+      "source_batch": "Sample Library",
+      "status": "playing",
+      "notes": "Act 2 co-op run.",
+      "link": "https://en.wikipedia.org/wiki/Baldur%27s_Gate_3",
+      "collections": ["favorites"]
+    },
+    {
+      "title": "Hades II",
+      "platform": "Steam Deck",
+      "release_date": "2026-09-25",
+      "genre_tags": "Roguelike / Action",
+      "source_batch": "Sample Library",
+      "status": "inbox",
+      "notes": "Great handheld sessions.",
+      "link": "https://en.wikipedia.org/wiki/Hades_II"
+    },
+    {
+      "title": "Astro Bot",
+      "platform": "PS5",
+      "release_date": "2024-09-06",
+      "genre_tags": "Platformer",
+      "source_batch": "Sample Library",
+      "status": "to_play",
+      "notes": "Short weekend campaign.",
+      "link": "https://en.wikipedia.org/wiki/Astro_Bot_(2024_video_game)"
+    },
+    {
+      "title": "Forza Horizon 5",
+      "platform": "Xbox Series X|S",
+      "release_date": "2021-11-09",
+      "genre_tags": "Racing",
+      "source_batch": "Sample Library",
+      "status": "to_play",
+      "link": "https://en.wikipedia.org/wiki/Forza_Horizon_5"
+    },
+    {
+      "title": "The Legend of Zelda: Tears of the Kingdom",
+      "platform": "Switch",
+      "release_date": "2023-05-12",
+      "genre_tags": "Action-Adventure / Open World",
+      "source_batch": "Sample Library",
+      "status": "played",
+      "played": true,
+      "date_played": "2024-01-15",
+      "link": "https://en.wikipedia.org/wiki/The_Legend_of_Zelda:_Tears_of_the_Kingdom",
+      "collections": ["favorites"]
+    },
+    {
+      "title": "Hollow Knight",
+      "platform": "Switch",
+      "release_date": "2018-06-12",
+      "genre_tags": "Metroidvania",
+      "source_batch": "Sample Library",
+      "status": "played",
+      "played": true,
+      "date_played": "2023-08-20",
+      "link": "https://en.wikipedia.org/wiki/Hollow_Knight",
+      "collections": ["favorites"]
+    },
+    {
+      "title": "Chrono Trigger",
+      "platform": "SNES",
+      "release_date": "1995-03-11",
+      "genre_tags": "RPG",
+      "source_batch": "Sample Library",
+      "status": null,
+      "link": "https://en.wikipedia.org/wiki/Chrono_Trigger",
+      "collections": ["favorites"]
+    },
+    {
+      "title": "Portal 2",
+      "platform": "PC",
+      "release_date": "2011-04-18",
+      "genre_tags": "Puzzle / First-Person",
+      "source_batch": "Sample Library",
+      "status": "played",
+      "played": true,
+      "date_played": "2022-04-10",
+      "link": "https://en.wikipedia.org/wiki/Portal_2",
+      "collections": ["favorites"]
+    },
+    {
+      "title": "Elden Ring",
+      "platform": "PS5",
+      "release_date": "2022-02-25",
+      "genre_tags": "Action RPG",
+      "source_batch": "Sample Library",
+      "status": "to_play",
+      "notes": "Shadow of the Erdtree DLC next.",
+      "link": "https://en.wikipedia.org/wiki/Elden_Ring"
+    },
+    {
+      "title": "Celeste",
+      "platform": "Switch",
+      "release_date": "2018-01-25",
+      "genre_tags": "Platformer / Indie",
+      "source_batch": "Sample Library",
+      "status": "inbox",
+      "link": "https://en.wikipedia.org/wiki/Celeste_(video_game)"
+    }
+  ],
+  "ignored_games": [
+    {
+      "title": "Example Skipped Title",
+      "date_skipped": "2026-12-01"
+    }
+  ]
+}

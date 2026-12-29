@@ -179,10 +179,17 @@ def import_games(
                     )
             continue
 
+        if conn.execute(
+            "SELECT 1 FROM ignored_games WHERE normalized_title = ? AND edition_key = ?",
+            (norm_title, edition_key),
+        ).fetchone() is not None:
+            skipped_duplicates += 1
+            duplicate_titles.append(title)
+            continue
+
         source_batch = clean_str(raw.get("source_batch")) or default_batch_clean or fallback_batch
         played_val = 1 if target_status == "played" else 0
         date_played = (clean_str(raw.get("date_played")) or today_iso()) if target_status == "played" else None
-        date_skipped = (clean_str(raw.get("date_skipped")) or today_iso()) if target_status == "skipped" else None
 
         cursor = conn.execute(
             """
@@ -197,13 +204,12 @@ def import_games(
                 status,
                 played,
                 date_played,
-                date_skipped,
                 notes,
                 link,
                 cover_url,
                 external_source,
                 external_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title,
@@ -216,7 +222,6 @@ def import_games(
                 target_status,
                 played_val,
                 date_played,
-                date_skipped,
                 clean_str(raw.get("notes")),
                 clean_str(raw.get("link")),
                 clean_str(raw.get("cover_url")),

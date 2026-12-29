@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-GameStatus = Literal["inbox", "playing", "to_play", "played", "skipped"]
+GameStatus = Literal["inbox", "playing", "to_play", "played"]
 PlayStatus = Literal["unplayed", "playing", "completed", "dropped", "on_hold"]
 DisplayMode = Literal["table", "grid"]
 
@@ -21,7 +21,6 @@ class GameCreate(BaseModel):
     status: GameStatus | None = "inbox"
     played: bool = False
     date_played: str | None = None
-    date_skipped: str | None = None
     notes: str | None = None
     link: str | None = None
     play_status: PlayStatus | None = None
@@ -41,7 +40,6 @@ class GameUpdate(BaseModel):
     status: GameStatus | None = None
     played: bool | None = None
     date_played: str | None = None
-    date_skipped: str | None = None
     notes: str | None = None
     link: str | None = None
     play_status: PlayStatus | None = None

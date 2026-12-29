@@ -1,0 +1,86 @@
+{
+  "metadata": {
+    "description": "Deterministic synthetic multi-platform seed fixture for tests.",
+    "collections_seed": [
+      {
+        "slug": "favorites",
+        "name": "Favorites",
+        "description": "All-time favorite games across platforms."
+      }
+    ]
+  },
+  "tabs": {
+    "inbox": [
+      {
+        "title": "Hades II",
+        "platform": "PC",
+        "release_date": "2026-09-25",
+        "genre_tags": "Roguelike / Action",
+        "source_batch": "Test Batch – Dec 2026",
+        "notes": "Sequel to Hades"
+      }
+    ],
+    "to_play": [
+      {
+        "title": "Chrono Trigger",
+        "platform": "SNES",
+        "release_date": "1995-03-11",
+        "genre_tags": "RPG",
+        "source_batch": "Classic Backlog",
+        "notes": "Time-travel classic"
+      },
+      {
+        "title": "Astro Bot",
+        "platform": "PS5",
+        "release_date": "2024-09-06",
+        "genre_tags": "Platformer",
+        "source_batch": "Test Batch – Dec 2026",
+        "notes": "PlayStation showcase"
+      },
+      {
+        "title": "Hollow Knight",
+        "platform": "Switch",
+        "release_date": "2018",
+        "genre_tags": "Metroidvania",
+        "source_batch": "Indie Queue – Dec 2026",
+        "notes": "Metroidvania backlog"
+      }
+    ],
+    "skipped": [
+      {
+        "title": "Forspoken",
+        "platform": "PS5",
+        "date_skipped": "2026-12-01"
+      },
+      {
+        "title": "Redfall",
+        "platform": "Xbox Series X|S",
+        "date_skipped": "2026-12-01"
+      }
+    ],
+    "favorites": [
+      {
+        "title": "Hollow Knight",
+        "platform": "Switch",
+        "release_date": "2018-06-12",
+        "genre_tags": "Metroidvania",
+        "notes": "Team Cherry classic",
+        "link": "https://en.wikipedia.org/wiki/Hollow_Knight"
+      },
+      {
+        "title": "Portal 2",
+        "platform": "PC",
+        "release_date": "2011-04-18",
+        "genre_tags": "Puzzle / First-Person",
+        "link": "https://en.wikipedia.org/wiki/Portal_2"
+      },
+      {
+        "title": "Super Mario World",
+        "platform": "SNES",
+        "release_date": "1990-11-21",
+        "genre_tags": "Platformer",
+        "link": "https://en.wikipedia.org/wiki/Super_Mario_World"
+      }
+    ]
+  }
+}

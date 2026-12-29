@@ -15,10 +15,11 @@ from app.config import load_dotenv_if_present
 load_dotenv_if_present()
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "nintendo_games.db"
-DEFAULT_SEED_PATH = PROJECT_ROOT / "seed_data.json"
+DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "games.db"
+LEGACY_DB_PATH = PROJECT_ROOT / "data" / "nintendo_games.db"
+DEFAULT_SEED_PATH = PROJECT_ROOT / "examples" / "sample_library.json"
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 CANONICAL_PLATFORMS: list[str] = [
     "NES",
@@ -37,7 +38,7 @@ CANONICAL_PLATFORMS: list[str] = [
     "Other",
 ]
 
-VALID_STATUSES = {"inbox", "playing", "to_play", "played", "skipped"}
+VALID_STATUSES = {"inbox", "playing", "to_play", "played"}
 VALID_PLAY_STATUSES = {"unplayed", "playing", "completed", "dropped", "on_hold"}
 
 SCHEMA_SQL = """
@@ -50,10 +51,9 @@ CREATE TABLE IF NOT EXISTS games (
     release_date TEXT,                -- 'YYYY-MM-DD', 'YYYY', 'TBD', or NULL
     genre_tags TEXT,
     source_batch TEXT,
-    status TEXT CHECK (status IN ('inbox', 'playing', 'to_play', 'played', 'skipped') OR status IS NULL),
+    status TEXT CHECK (status IN ('inbox', 'playing', 'to_play', 'played') OR status IS NULL),
     played INTEGER NOT NULL DEFAULT 0 CHECK (played IN (0, 1)),
     date_played TEXT,                 -- 'YYYY-MM-DD' or NULL
-    date_skipped TEXT,                -- 'YYYY-MM-DD' or NULL
     notes TEXT,
     link TEXT,
     play_status TEXT DEFAULT NULL CHECK (play_status IN ('unplayed', 'playing', 'completed', 'dropped', 'on_hold') OR play_status IS NULL),
@@ -67,8 +67,8 @@ CREATE TABLE IF NOT EXISTS games (
 
 CREATE TABLE IF NOT EXISTS collections (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    slug TEXT NOT NULL UNIQUE,        -- e.g. 'mario-games'
-    name TEXT NOT NULL UNIQUE,        -- e.g. 'Mario Games'
+    slug TEXT NOT NULL UNIQUE,        -- e.g. 'favorites'
+    name TEXT NOT NULL UNIQUE,        -- e.g. 'Favorites'
     description TEXT,
     display_mode TEXT NOT NULL DEFAULT 'table' CHECK (display_mode IN ('table', 'grid')),
     sort_order INTEGER NOT NULL DEFAULT 0,
@@ -85,17 +85,80 @@ CREATE TABLE IF NOT EXISTS game_collections (
     FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS ignored_games (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    normalized_title TEXT NOT NULL,
+    edition_key TEXT NOT NULL DEFAULT '',
+    external_source TEXT,
+    external_id TEXT,
+    date_skipped TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE (normalized_title, edition_key)
+);
+
+CREATE TABLE IF NOT EXISTS scans (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    filters TEXT NOT NULL DEFAULT '{}',
+    target_status TEXT DEFAULT 'inbox'
+        CHECK (target_status IN ('inbox', 'playing', 'to_play', 'played') OR target_status IS NULL),
+    target_collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
+    tag_existing_with_collection INTEGER NOT NULL DEFAULT 0,
+    fetch_covers INTEGER NOT NULL DEFAULT 1,
+    schedule_days INTEGER CHECK (schedule_days IS NULL OR schedule_days >= 1),
+    last_run_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS scan_runs (
+    id INTEGER PRIMARY KEY,
+    scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    trigger TEXT NOT NULL CHECK (trigger IN ('manual', 'cli', 'schedule')),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error')),
+    fetched_count INTEGER NOT NULL DEFAULT 0,
+    matched_count INTEGER NOT NULL DEFAULT 0,
+    inserted INTEGER NOT NULL DEFAULT 0,
+    skipped_duplicates INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    inserted_titles TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_games_status ON games(status);
 CREATE INDEX IF NOT EXISTS idx_games_platform ON games(platform);
 CREATE INDEX IF NOT EXISTS idx_games_source_batch ON games(source_batch);
 CREATE INDEX IF NOT EXISTS idx_games_norm_title ON games(normalized_title);
 CREATE INDEX IF NOT EXISTS idx_games_external ON games(external_source, external_id);
 CREATE INDEX IF NOT EXISTS idx_gc_collection ON game_collections(collection_id);
+CREATE INDEX IF NOT EXISTS idx_ignored_norm_title ON ignored_games(normalized_title);
+CREATE INDEX IF NOT EXISTS idx_ignored_external ON ignored_games(external_source, external_id);
+CREATE INDEX IF NOT EXISTS idx_scan_runs_scan ON scan_runs(scan_id, started_at DESC);
 """
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _YEAR_RE = re.compile(r"^\d{4}$")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def resolve_default_db_path(data_dir: Path | None = None) -> Path:
+    """Resolve default DB path, falling back to legacy nintendo_games.db if present."""
+    if data_dir is not None:
+        modern = data_dir / "games.db"
+        legacy = data_dir / "nintendo_games.db"
+    else:
+        modern = DEFAULT_DB_PATH
+        legacy = LEGACY_DB_PATH
+    if modern.exists():
+        return modern
+    if legacy.exists():
+        return legacy
+    return modern
 
 
 def get_db_path(db_path: Path | str | None = None) -> Path:
@@ -105,7 +168,7 @@ def get_db_path(db_path: Path | str | None = None) -> Path:
     env_path = os.environ.get("GAME_TRACKER_DB")
     if env_path:
         return Path(env_path)
-    return DEFAULT_DB_PATH
+    return resolve_default_db_path()
 
 
 def normalize_title(title: str) -> str:
@@ -189,23 +252,62 @@ def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
 
 _STATUS_PLAYED_CHECK_RE = re.compile(r"\bstatus\s+TEXT\s+CHECK\s*\([^)]*'played'", re.IGNORECASE)
 _STATUS_PLAYING_CHECK_RE = re.compile(r"\bstatus\s+TEXT\s+CHECK\s*\([^)]*'playing'", re.IGNORECASE)
+_STATUS_SKIPPED_CHECK_RE = re.compile(r"\bstatus\s+TEXT\s+CHECK\s*\([^)]*'skipped'", re.IGNORECASE)
 
 
-def _migrate_games_table_v3(conn: sqlite3.Connection) -> None:
-    """Rebuild games table to allow status IN ('inbox', 'playing', 'to_play', 'played', 'skipped')."""
+def _migrate_games_table_v4(conn: sqlite3.Connection) -> None:
+    """Rebuild games table to v4 (no 'skipped' status / date_skipped); migrate uncollected skipped rows to ignored_games."""
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'games'"
     ).fetchone()
     if row is None:
         return
     table_sql = row["sql"] or ""
-    if _STATUS_PLAYED_CHECK_RE.search(table_sql) and _STATUS_PLAYING_CHECK_RE.search(table_sql):
+    game_cols = _column_names(conn, "games")
+    already_v4 = (
+        _STATUS_PLAYED_CHECK_RE.search(table_sql)
+        and _STATUS_PLAYING_CHECK_RE.search(table_sql)
+        and not _STATUS_SKIPPED_CHECK_RE.search(table_sql)
+        and "date_skipped" not in game_cols
+    )
+    if already_v4:
         return
+
+    migrated_cover_urls: list[str] = []
+    if "date_skipped" in game_cols:
+        date_expr = (
+            "COALESCE(NULLIF(trim(date_skipped), ''), substr(updated_at, 1, 10), strftime('%Y-%m-%d', 'now'))"
+        )
+    else:
+        date_expr = "COALESCE(substr(updated_at, 1, 10), strftime('%Y-%m-%d', 'now'))"
+
+    uncollected_skipped = conn.execute(
+        """
+        SELECT cover_url FROM games
+        WHERE status = 'skipped'
+          AND cover_url IS NOT NULL
+          AND trim(cover_url) != ''
+          AND NOT EXISTS (SELECT 1 FROM game_collections gc WHERE gc.game_id = games.id)
+        """
+    ).fetchall()
+    migrated_cover_urls = [r["cover_url"] for r in uncollected_skipped if r["cover_url"]]
 
     conn.commit()
     conn.execute("PRAGMA foreign_keys = OFF;")
     try:
         conn.execute("BEGIN")
+        conn.execute(
+            f"""
+            INSERT OR IGNORE INTO ignored_games (
+                title, normalized_title, edition_key, external_source, external_id, date_skipped
+            )
+            SELECT
+                title, normalized_title, edition_key, external_source, external_id, {date_expr}
+            FROM games
+            WHERE status = 'skipped'
+              AND NOT EXISTS (SELECT 1 FROM game_collections gc WHERE gc.game_id = games.id)
+            """
+        )
         conn.execute(
             """
             CREATE TABLE games_new (
@@ -217,10 +319,9 @@ def _migrate_games_table_v3(conn: sqlite3.Connection) -> None:
                 release_date TEXT,                -- 'YYYY-MM-DD', 'YYYY', 'TBD', or NULL
                 genre_tags TEXT,
                 source_batch TEXT,
-                status TEXT CHECK (status IN ('inbox', 'playing', 'to_play', 'played', 'skipped') OR status IS NULL),
+                status TEXT CHECK (status IN ('inbox', 'playing', 'to_play', 'played') OR status IS NULL),
                 played INTEGER NOT NULL DEFAULT 0 CHECK (played IN (0, 1)),
                 date_played TEXT,                 -- 'YYYY-MM-DD' or NULL
-                date_skipped TEXT,                -- 'YYYY-MM-DD' or NULL
                 notes TEXT,
                 link TEXT,
                 play_status TEXT DEFAULT NULL CHECK (play_status IN ('unplayed', 'playing', 'completed', 'dropped', 'on_hold') OR play_status IS NULL),
@@ -237,18 +338,26 @@ def _migrate_games_table_v3(conn: sqlite3.Connection) -> None:
             """
             INSERT INTO games_new (
                 id, title, normalized_title, edition_key, platform, release_date,
-                genre_tags, source_batch, status, played, date_played, date_skipped,
+                genre_tags, source_batch, status, played, date_played,
                 notes, link, play_status, cover_url, external_source, external_id,
                 created_at, updated_at
             )
             SELECT
                 id, title, normalized_title, edition_key, platform, release_date,
                 genre_tags, source_batch,
-                CASE WHEN played = 1 THEN 'played' ELSE status END,
-                played, date_played, date_skipped,
+                CASE
+                    WHEN played = 1 THEN 'played'
+                    WHEN status = 'skipped' THEN NULL
+                    ELSE status
+                END,
+                played, date_played,
                 notes, link, play_status, cover_url, external_source, external_id,
                 created_at, updated_at
             FROM games
+            WHERE NOT (
+                status = 'skipped'
+                AND NOT EXISTS (SELECT 1 FROM game_collections gc WHERE gc.game_id = games.id)
+            )
             """
         )
         conn.execute("DROP TABLE games")
@@ -268,7 +377,13 @@ def _migrate_games_table_v3(conn: sqlite3.Connection) -> None:
 
     fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
     if fk_errors:
-        raise RuntimeError(f"Foreign key check failed after v3 migration: {fk_errors}")
+        raise RuntimeError(f"Foreign key check failed after v4 migration: {fk_errors}")
+
+    if migrated_cover_urls:
+        from app.covers import delete_unused_cover_file
+
+        for cover_url in migrated_cover_urls:
+            delete_unused_cover_file(conn, cover_url)
 
 
 def _apply_migrations(conn: sqlite3.Connection) -> None:
@@ -301,7 +416,7 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     if "position" not in gc_cols:
         conn.execute("ALTER TABLE game_collections ADD COLUMN position INTEGER")
 
-    _migrate_games_table_v3(conn)
+    _migrate_games_table_v4(conn)
 
     if current_version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -432,7 +547,6 @@ def _row_to_game_dict(row: sqlite3.Row, collections: list[dict[str, str]]) -> di
         "status": row["status"],
         "played": bool(row["played"]),
         "date_played": row["date_played"],
-        "date_skipped": row["date_skipped"],
         "notes": row["notes"],
         "link": row["link"],
         "play_status": row["play_status"],
@@ -495,7 +609,7 @@ def compute_stats(conn: sqlite3.Connection) -> dict:
     to_play_played = conn.execute(
         "SELECT COUNT(*) FROM games WHERE status = 'to_play' AND played = 1"
     ).fetchone()[0]
-    skipped_count = conn.execute("SELECT COUNT(*) FROM games WHERE status = 'skipped'").fetchone()[0]
+    skipped_count = conn.execute("SELECT COUNT(*) FROM ignored_games").fetchone()[0]
     unassigned_count = conn.execute("SELECT COUNT(*) FROM games WHERE status IS NULL").fetchone()[0]
     missing_covers = conn.execute(
         "SELECT COUNT(*) FROM games WHERE cover_url IS NULL OR trim(cover_url) = ''"
