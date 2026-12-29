@@ -1,0 +1,12 @@
+[project]
+name = "nintendo-game-tracker"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+]
+
+[tool.uv]
+package = false

@@ -1,0 +1,11 @@
+data/*
+!data/.gitkeep
+.env
+.env.*
+!.env.example
+start.local.sh
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store

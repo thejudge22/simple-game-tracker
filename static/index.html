@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <title>Nintendo Game Tracker</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="/static/favicon.png">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span class="dot"></span>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">Game Tracker</span>
+          <span class="brand-sub">Nintendo Library</span>
+        </div>
+      </div>
+
+      <nav class="nav-groups">
+        <div class="nav-group">
+          <div class="nav-group-label">Library</div>
+          <button type="button" class="nav-item" data-view="inbox">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            </span>
+            <span class="nav-label">Inbox</span>
+            <span class="nav-badge" id="nav-count-inbox">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="playing">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/><rect x="2" y="6" width="20" height="12" rx="4"/></svg>
+            </span>
+            <span class="nav-label">Currently Playing</span>
+            <span class="nav-badge" id="nav-count-playing">0</span>
+          </button>
+
+          <button type="button" class="nav-item active" data-view="to_play">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            </span>
+            <span class="nav-label">To Play</span>
+            <span class="nav-badge" id="nav-count-to-play">0</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-header">
+            <span class="nav-group-label">Collections</span>
+            <button type="button" class="nav-add-btn" id="btn-new-collection" title="New Collection" aria-label="New Collection">+</button>
+          </div>
+          <div id="nav-collections" class="nav-collections-list"></div>
+        </div>
+
+        <div class="nav-group nav-group-archive">
+          <div class="nav-group-label">Archive</div>
+          <button type="button" class="nav-item nav-item-muted" data-view="played">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+            </span>
+            <span class="nav-label">Played</span>
+            <span class="nav-badge" id="nav-count-played">0</span>
+          </button>
+          <button type="button" class="nav-item nav-item-muted" data-view="skipped">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+            </span>
+            <span class="nav-label">Skipped</span>
+            <span class="nav-badge" id="nav-count-skipped">0</span>
+          </button>
+          <button type="button" class="nav-item nav-item-muted" data-view="all">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+            </span>
+            <span class="nav-label">All Games</span>
+            <span class="nav-badge" id="nav-count-all">0</span>
+          </button>
+        </div>
+      </nav>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="btn-icon mobile-menu-btn" id="btn-mobile-menu" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebar">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="title-block">
+            <h1 id="view-title" class="view-title">To Play</h1>
+            <p id="view-subtitle" class="view-subtitle" hidden></p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-primary" id="btn-add-game">+ Add Game</button>
+          <button type="button" class="btn" id="btn-fetch-covers" title="Fetch missing cover art">Fetch Covers</button>
+          <button type="button" class="btn" id="btn-open-import">Import JSON / CSV</button>
+          <a class="btn" href="/api/export" id="btn-export-json" download>Export JSON</a>
+          <button type="button" class="btn-icon theme-toggle" id="btn-theme-toggle" aria-label="Toggle color theme" title="Toggle light/dark mode">
+            <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+            <span class="sr-only" id="theme-toggle-label">Switch theme</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- Stats Bar -->
+        <section class="stats-row" aria-label="View summary">
+          <div class="stats-pills" id="stats-pills"></div>
+          <div class="view-controls">
+            <div class="collection-actions" id="collection-actions" hidden>
+              <button type="button" class="btn btn-sm" id="btn-edit-collection">Edit Collection</button>
+            </div>
+            <div class="display-mode-toggle" role="group" aria-label="Display mode">
+              <button type="button" class="mode-btn active" data-display-mode="table" aria-pressed="true" title="Table view">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+                <span>Table</span>
+              </button>
+              <button type="button" class="mode-btn" data-display-mode="grid" aria-pressed="false" title="Cover grid view">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+                <span>Grid</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Cover Backfill Progress Banner -->
+        <section class="backfill-banner" id="backfill-banner" aria-live="polite" hidden>
+          <div class="backfill-banner-top">
+            <span id="backfill-status-text" class="backfill-status-text">Fetching covers…</span>
+            <button type="button" class="btn btn-sm" id="btn-stop-backfill">Stop</button>
+          </div>
+          <progress id="backfill-progress" class="backfill-progress" value="0" max="100"></progress>
+        </section>
+
+        <!-- Filter Bar -->
+        <section class="filter-bar" aria-label="Search and filters">
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="filter-search" placeholder="Search title, genre, or notes… ( / )" autocomplete="off">
+          </div>
+
+          <select id="filter-platform" aria-label="Filter by platform">
+            <option value="">All Platforms</option>
+          </select>
+
+          <select id="filter-status" aria-label="Filter by status" hidden>
+            <option value="">All Statuses</option>
+            <option value="inbox">Inbox</option>
+            <option value="playing">Currently Playing</option>
+            <option value="to_play">To Play</option>
+            <option value="played">Played</option>
+            <option value="skipped">Skipped</option>
+            <option value="unassigned">Unassigned (Collection Only)</option>
+          </select>
+
+          <select id="filter-played" aria-label="Filter by played state">
+            <option value="">All (Played / Unplayed)</option>
+            <option value="unplayed">Unplayed</option>
+            <option value="played">Played</option>
+          </select>
+
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-clear-filters" hidden>Clear filters</button>
+          <span class="filter-result-count" id="filter-result-count"></span>
+        </section>
+
+        <!-- Cover Grid View -->
+        <div id="games-grid" class="games-grid" aria-label="Game covers grid" hidden></div>
+
+        <!-- Data Table -->
+        <div tabindex="0" role="region" aria-labelledby="table-caption" class="table-wrapper" id="table-wrapper">
+          <table id="games-table">
+            <caption id="table-caption" class="sr-only">Games list</caption>
+            <thead id="games-thead"></thead>
+            <tbody id="games-tbody"></tbody>
+          </table>
+          <div class="empty-state" id="empty-state" hidden></div>
+        </div>
+        <div class="sr-only" role="status" aria-live="polite" id="sort-status"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-region" aria-live="polite" id="toast-region"></div>
+
+  <!-- Add / Edit Game Dialog -->
+  <dialog id="game-dialog" class="modal" closedby="any" aria-labelledby="game-dialog-title">
+    <form id="game-form" class="modal-form" novalidate>
+      <div class="modal-header">
+        <h1 id="game-dialog-title" class="modal-title">Add Game</h1>
+        <button type="button" class="btn-icon modal-close" data-close-dialog="game-dialog" aria-label="Close">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-error" id="game-form-error" hidden></div>
+
+        <section class="metadata-lookup" id="metadata-lookup" aria-label="Game metadata lookup">
+          <div class="metadata-lookup-header">
+            <label for="metadata-search-input" class="metadata-lookup-label" id="metadata-lookup-label">Lookup Game Details</label>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-metadata-toggle" aria-expanded="false" aria-controls="metadata-lookup-body" hidden>Lookup Missing Details</button>
+          </div>
+          <div class="metadata-lookup-body" id="metadata-lookup-body">
+            <div class="metadata-search-bar">
+              <input type="search" id="metadata-search-input" placeholder="Search IGDB &amp; Wikipedia to auto-fill…" autocomplete="off">
+              <button type="button" class="btn btn-sm" id="btn-metadata-search-run">Search</button>
+            </div>
+            <div class="metadata-search-status" id="metadata-search-status" role="status" aria-live="polite" hidden></div>
+            <div class="metadata-candidates" id="metadata-candidates" role="list" hidden></div>
+          </div>
+        </section>
+
+        <div class="form-grid">
+          <label class="form-field span-2">
+            <span>Title <strong class="req">*</strong></span>
+            <input type="text" name="title" id="game-title" required placeholder="e.g. Super Mario Odyssey">
+          </label>
+
+          <label class="form-field">
+            <span>Platform</span>
+            <select name="platform" id="game-platform">
+              <option value="">Unspecified</option>
+            </select>
+          </label>
+
+          <label class="form-field">
+            <span>Release Date</span>
+            <input type="text" name="release_date" id="game-release-date" placeholder="YYYY-MM-DD, YYYY, or TBD">
+          </label>
+
+          <label class="form-field">
+            <span>Status</span>
+            <select name="status" id="game-status">
+              <option value="inbox">Inbox</option>
+              <option value="playing">Currently Playing</option>
+              <option value="to_play">To Play</option>
+              <option value="played">Played</option>
+              <option value="skipped">Skipped</option>
+              <option value="">Unassigned (Collection Only)</option>
+            </select>
+          </label>
+
+          <label class="form-field">
+            <span>Genre / Tags</span>
+            <input type="text" name="genre_tags" id="game-genre-tags" placeholder="e.g. Action-Adventure / RPG">
+          </label>
+
+          <label class="form-field span-2">
+            <span>Source Batch</span>
+            <input type="text" name="source_batch" id="game-source-batch" list="batch-datalist" placeholder="Optional batch label">
+            <datalist id="batch-datalist"></datalist>
+          </label>
+
+          <div class="form-field-row span-2">
+            <label class="checkbox-field">
+              <input type="checkbox" name="played" id="game-played">
+              <span>Played?</span>
+            </label>
+            <label class="form-field inline-date-field">
+              <span>Date Played</span>
+              <input type="date" name="date_played" id="game-date-played">
+            </label>
+            <label class="form-field inline-date-field" id="game-date-skipped-wrap" hidden>
+              <span>Date Skipped</span>
+              <input type="date" name="date_skipped" id="game-date-skipped">
+            </label>
+          </div>
+
+          <label class="form-field span-2">
+            <span>Notes</span>
+            <textarea name="notes" id="game-notes" rows="2" placeholder="GameFly availability, context, or reminders…"></textarea>
+          </label>
+
+          <label class="form-field span-2">
+            <span>Link (URL)</span>
+            <input type="url" name="link" id="game-link" placeholder="https://...">
+          </label>
+
+          <fieldset class="form-field span-2 collections-fieldset">
+            <legend>Collections</legend>
+            <div id="game-collections-boxes" class="checkbox-chip-group"></div>
+          </fieldset>
+
+          <fieldset class="form-field span-2 cover-fieldset">
+            <legend>Cover Art</legend>
+            <div class="cover-editor">
+              <div class="cover-preview" id="game-cover-preview" aria-label="Cover art preview"></div>
+              <div class="cover-editor-controls">
+                <div class="cover-editor-buttons">
+                  <button type="button" class="btn btn-sm" id="btn-cover-autofetch">Auto-Fetch</button>
+                  <button type="button" class="btn btn-sm" id="btn-cover-search-toggle">Search Covers</button>
+                  <button type="button" class="btn btn-sm" id="btn-cover-upload">Upload</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btn-cover-remove" hidden>Remove</button>
+                  <input type="file" id="game-cover-file" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+                </div>
+                <label class="cover-url-field">
+                  <span class="cover-url-label">Cover Image URL</span>
+                  <input type="text" name="cover_url" id="game-cover-url" placeholder="https://... or /covers/...">
+                </label>
+                <div class="cover-editor-hint" id="game-cover-source-hint" hidden></div>
+              </div>
+            </div>
+            <div class="cover-search-panel" id="cover-search-panel" hidden>
+              <div class="cover-search-bar">
+                <input type="search" id="cover-search-input" placeholder="Search IGDB &amp; Wikipedia…">
+                <button type="button" class="btn btn-sm" id="btn-cover-search-run">Search</button>
+              </div>
+              <div class="cover-search-status" id="cover-search-status" hidden></div>
+              <div class="cover-candidates" id="cover-candidates"></div>
+            </div>
+          </fieldset>
+
+          <details class="span-2 advanced-details">
+            <summary>Advanced / Future Metadata</summary>
+            <div class="form-grid advanced-grid">
+              <label class="form-field span-2">
+                <span>Edition Key</span>
+                <input type="text" name="edition_key" id="game-edition-key" placeholder="e.g. switch-2-edition (default blank)">
+              </label>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-outline" id="btn-delete-game" hidden>Delete Game</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn" data-close-dialog="game-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-game">Save Game</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Import JSON / CSV Dialog -->
+  <dialog id="import-dialog" class="modal modal-lg" closedby="any" aria-labelledby="import-dialog-title">
+    <form id="import-form" class="modal-form" novalidate>
+      <div class="modal-header">
+        <h1 id="import-dialog-title" class="modal-title">Import JSON / CSV</h1>
+        <button type="button" class="btn-icon modal-close" data-close-dialog="import-dialog" aria-label="Close">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="segmented-control" role="tablist" aria-label="Import input mode">
+          <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-import-mode="file">Upload File (.json / .csv)</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-import-mode="paste">Paste JSON</button>
+        </div>
+
+        <div id="import-mode-file" class="import-panel">
+          <label class="file-drop" for="import-file-input">
+            <span class="file-drop-title">Choose a .json or .csv file</span>
+            <span class="file-drop-sub" id="import-file-name">Matches the weekly Monday JSON contract or spreadsheet CSV aliases</span>
+            <input type="file" id="import-file-input" accept=".json,.csv,application/json,text/csv">
+          </label>
+        </div>
+
+        <div id="import-mode-paste" class="import-panel" hidden>
+          <label class="form-field">
+            <span>Raw JSON (object with <code>games</code> array or bare <code>[...]</code>)</span>
+            <textarea id="import-json-text" rows="8" class="mono-input" placeholder='{"source_batch": "Weekly Scan – 2026-12-28", "games": [{"title": "Example Game", "platform": "Switch 2"}]}'></textarea>
+          </label>
+        </div>
+
+        <div class="form-grid import-options">
+          <label class="form-field">
+            <span>Target Status</span>
+            <select id="import-target-status">
+              <option value="inbox">Inbox (default)</option>
+              <option value="playing">Currently Playing</option>
+              <option value="to_play">To Play</option>
+              <option value="played">Played</option>
+              <option value="unassigned">Unassigned (Collection Only)</option>
+            </select>
+          </label>
+
+          <label class="form-field">
+            <span>Target Collection (optional)</span>
+            <select id="import-target-collection">
+              <option value="">None</option>
+            </select>
+          </label>
+
+          <label class="form-field span-2">
+            <span>Default Source Batch (optional)</span>
+            <input type="text" id="import-source-batch" placeholder="Overrides fallback batch when rows omit source_batch">
+          </label>
+
+          <label class="checkbox-field span-2">
+            <input type="checkbox" id="import-tag-existing">
+            <span>Also tag matching existing games with target collection</span>
+          </label>
+        </div>
+
+        <div class="form-error" id="import-error" hidden></div>
+        <div class="import-report" id="import-report" hidden></div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="modal-footer-note">Deduplicates case-insensitively across all games, including Skipped.</span>
+        <div class="modal-footer-right">
+          <button type="button" class="btn" data-close-dialog="import-dialog">Close</button>
+          <button type="submit" class="btn btn-primary" id="btn-run-import">Run Import</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Collection Dialog -->
+  <dialog id="collection-dialog" class="modal modal-sm" closedby="any" aria-labelledby="collection-dialog-title">
+    <form id="collection-form" class="modal-form" novalidate>
+      <div class="modal-header">
+        <h1 id="collection-dialog-title" class="modal-title">New Collection</h1>
+        <button type="button" class="btn-icon modal-close" data-close-dialog="collection-dialog" aria-label="Close">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-error" id="collection-form-error" hidden></div>
+        <div class="form-grid">
+          <label class="form-field span-2">
+            <span>Name <strong class="req">*</strong></span>
+            <input type="text" id="collection-name" required autofocus placeholder="e.g. 2026 Played or Zelda Series">
+          </label>
+          <label class="form-field span-2">
+            <span>Description</span>
+            <textarea id="collection-description" rows="3" placeholder="Optional description shown in the collection header"></textarea>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-outline" id="btn-delete-collection" hidden>Delete Collection</button>
+        <div class="modal-footer-right">
+          <button type="button" class="btn" data-close-dialog="collection-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-collection">Create</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirmation Dialog -->
+  <dialog id="confirm-dialog" class="modal modal-sm" closedby="closerequest" aria-labelledby="confirm-dialog-title">
+    <form method="dialog" class="modal-form">
+      <div class="modal-header">
+        <h1 id="confirm-dialog-title" class="modal-title">Confirm Action</h1>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-dialog-message" class="confirm-message"></p>
+      </div>
+      <div class="modal-footer">
+        <div class="modal-footer-right">
+          <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
+          <button type="submit" value="confirm" class="btn btn-danger" id="confirm-dialog-ok">Delete</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
