@@ -50,6 +50,8 @@ function saveDisplayModesToStorage() {
 
 const els = {
   sidebar: document.getElementById("sidebar"),
+  sidebarBackdrop: document.getElementById("sidebar-backdrop"),
+  btnCloseSidebar: document.getElementById("btn-close-sidebar"),
   btnMobileMenu: document.getElementById("btn-mobile-menu"),
   navCollections: document.getElementById("nav-collections"),
   navCountInbox: document.getElementById("nav-count-inbox"),
@@ -2440,6 +2442,15 @@ async function checkInitialBackfillStatus() {
 
 // --- Event Wiring ---
 
+function setMobileSidebarOpen(open, { restoreFocus = false } = {}) {
+  els.sidebar.classList.toggle("open", open);
+  if (els.sidebarBackdrop) els.sidebarBackdrop.hidden = !open;
+  els.btnMobileMenu.setAttribute("aria-expanded", String(open));
+  if (!open && restoreFocus) {
+    els.btnMobileMenu.focus();
+  }
+}
+
 function switchView(nextView) {
   state.view = nextView;
   // Reset status filter when switching views so hidden filters don't surprise users
@@ -2447,8 +2458,7 @@ function switchView(nextView) {
     state.filters.status = "";
     els.filterStatus.value = "";
   }
-  els.sidebar.classList.remove("open");
-  els.btnMobileMenu.setAttribute("aria-expanded", "false");
+  setMobileSidebarOpen(false);
   for (const btn of document.querySelectorAll(".sidebar .nav-item")) {
     btn.classList.toggle("active", btn.dataset.view === state.view);
   }
@@ -2463,10 +2473,34 @@ function wireEvents() {
     switchView(btn.dataset.view);
   });
 
-  // Mobile sidebar toggle
+  // Mobile sidebar toggle & dismiss
   els.btnMobileMenu.addEventListener("click", () => {
-    const open = els.sidebar.classList.toggle("open");
-    els.btnMobileMenu.setAttribute("aria-expanded", String(open));
+    setMobileSidebarOpen(!els.sidebar.classList.contains("open"));
+  });
+  if (els.btnCloseSidebar) {
+    els.btnCloseSidebar.addEventListener("click", () => {
+      setMobileSidebarOpen(false, { restoreFocus: true });
+    });
+  }
+  if (els.sidebarBackdrop) {
+    els.sidebarBackdrop.addEventListener("click", () => {
+      setMobileSidebarOpen(false);
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (
+      e.key === "Escape" &&
+      els.sidebar.classList.contains("open") &&
+      !document.querySelector("dialog[open]")
+    ) {
+      setMobileSidebarOpen(false, { restoreFocus: true });
+    }
+  });
+  const mobileMedia = window.matchMedia("(max-width: 900px)");
+  mobileMedia.addEventListener("change", (e) => {
+    if (!e.matches && els.sidebar.classList.contains("open")) {
+      setMobileSidebarOpen(false);
+    }
   });
 
   // Topbar buttons

@@ -428,6 +428,18 @@ html, body {
   display: none;
 }
 
+.btn-icon.sidebar-close-btn {
+  display: none;
+  margin-inline-start: auto;
+}
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  z-index: 40;
+}
+
 /* Buttons */
 .btn, .btn-icon {
   font: inherit;
@@ -2004,6 +2016,10 @@ dialog::backdrop {
 
   .sidebar.open {
     display: flex;
+  }
+
+  .btn-icon.sidebar-close-btn {
+    display: inline-flex;
   }
 
   .topbar,
