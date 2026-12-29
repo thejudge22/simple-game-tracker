@@ -1346,6 +1346,105 @@ def test_metadata_search_igdb_maps_fields_platforms_dates_and_coverless(client: 
     assert retro_snes["release_date"] == "1995-01-13"
 
 
+def test_custom_imported_platforms_appear_in_stats_before_other(client: TestClient):
+    assert client.post("/api/games", json={"title": "Metal Slug", "platform": "Neo Geo", "status": "to_play"}).status_code == 201
+    platforms = client.get("/api/stats").json()["platforms"]
+    for expected in ("PC", "PS5", "Xbox Series X|S", "Steam Deck", "Switch 2", "Neo Geo"):
+        assert expected in platforms
+    assert platforms[-1] == "Other"
+    assert platforms.index("Neo Geo") < platforms.index("Other")
+
+
+def test_multiplatform_igdb_mapping_and_store_links():
+    from app.metadata import extract_igdb_release_date, map_igdb_platforms, select_igdb_link
+
+    assert map_igdb_platforms({6}) == "PC"
+    assert map_igdb_platforms({167}) == "PS5"
+    assert map_igdb_platforms({169}) == "Xbox Series X|S"
+    assert map_igdb_platforms({6, 167, 130}, preferred_platform="PS5") == "PS5"
+    assert map_igdb_platforms({6, 3}, preferred_platform="Steam Deck") == "Steam Deck"
+    assert map_igdb_platforms({130, 508, 6}) == "Switch / Switch 2"
+
+    row = {
+        "first_release_date": 1600000000,
+        "release_dates": [{"platform": 6, "date": 1600000000}, {"platform": 167, "date": 1704067200}],
+        "websites": [{"url": "https://x.com/example"}, {"url": "https://store.steampowered.com/app/10/Example/"}],
+    }
+    assert extract_igdb_release_date(row, "PS5") == "2024-01-01"
+    assert select_igdb_link(row) == "https://store.steampowered.com/app/10/Example/"
+
+
+def test_igdb_rate_limiter_429_retry_and_game_type_query(monkeypatch):
+    import json
+    from app import covers
+
+    fake_now = [100.0]
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return fake_now[0]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(round(dt, 4))
+        fake_now[0] += dt
+
+    limiter = covers._IGDBRateLimiter(min_interval=1.0 / 3.0, clock=fake_clock, sleeper=fake_sleep)
+    monkeypatch.setattr(covers, "_igdb_rate_limiter", limiter)
+
+    calls: list[tuple[str, str]] = []
+    responses = [
+        (200, "application/json", json.dumps({"access_token": "tok", "expires_in": 3600}).encode()),
+        (429, "application/json", b'{"message":"Too Many Requests"}'),
+        (429, "application/json", b'{"message":"Too Many Requests"}'),
+        (200, "application/json", json.dumps([{"id": 1, "name": "Celeste", "game_type": 0, "platforms": [{"id": 6}], "cover": {"image_id": "co1"}}]).encode()),
+        (200, "application/json", json.dumps([{"id": 2, "name": "Action"}]).encode()),
+    ]
+
+    def fake_http(url, *, method="GET", headers=None, data=None, **kwargs):
+        calls.append((url, (data or b"").decode("utf-8", errors="ignore")))
+        return responses.pop(0)
+
+    monkeypatch.setattr(covers, "http_request", fake_http)
+    client = covers.IGDBClient(client_id="cid", client_secret="sec")
+    results = client.search("Celeste", platform="PC")
+    genres = client.query_endpoint("genres", "fields id,name; limit 10;")
+
+    assert len(results) == 1
+    assert genres == [{"id": 2, "name": "Action"}]
+    assert "game_type" in calls[1][1] and "category" not in calls[1][1]
+    assert calls[-1][0] == "https://api.igdb.com/v4/genres"
+    assert 1.0 in sleeps and 2.0 in sleeps
+    assert any(0.3 <= s <= 0.34 for s in sleeps)
+
+
+def test_weekly_scan_json_contract_and_simple_game_tracker_branding(client: TestClient):
+    from app.covers import get_user_agent
+
+    payload = {
+        "schema_version": "1.0",
+        "batch_name": "Weekly Release Scan – December 28, 2026",
+        "source_batch": "Weekly Release Scan – December 28, 2026",
+        "target_status": "inbox",
+        "target_collection": None,
+        "generated_at": "2026-12-28T08:54:31-06:00",
+        "sources": ["IGDB (https://www.igdb.com)"],
+        "games": [
+            {"title": "Forspoken", "platform": "PS5", "release_date": None, "edition_key": ""},
+            {"title": "Metroid Prime 4", "platform": "Switch 2", "release_date": "2027-03-15", "edition_key": ""},
+        ],
+    }
+    res = client.post("/api/import", json=payload).json()
+    assert res["inserted"] == 1
+    assert res["skipped_duplicates"] == 1
+    assert "Forspoken" in res["duplicate_titles"]
+
+    html = client.get("/").text
+    assert "<title>Simple Game Tracker</title>" in html
+    assert "Nintendo Library" not in html
+    assert 'filename="simple-game-tracker-backup-' in client.get("/api/export").headers["content-disposition"]
+    assert "SimpleGameTracker/1.0" in get_user_agent()
+
+
 def test_metadata_search_wikipedia_fallback_and_igdb_error_resilience(client: TestClient, monkeypatch):
     import json
     from app import covers

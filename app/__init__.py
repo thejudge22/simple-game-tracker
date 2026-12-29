@@ -1,1 +1,1 @@
-"""Nintendo Game Tracker local FastAPI application."""
+"""Simple Game Tracker local FastAPI application."""

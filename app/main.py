@@ -1,4 +1,4 @@
-"""FastAPI backend for the local Nintendo Game Tracker web app."""
+"""FastAPI backend for the local Simple Game Tracker web app."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Nintendo Game Tracker",
+    title="Simple Game Tracker",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -1031,7 +1031,7 @@ def api_export() -> JSONResponse:
         "games": games,
         "ignored_games": ignored_rows,
     }
-    filename = f"nintendo-game-tracker-backup-{today_iso()}.json"
+    filename = f"simple-game-tracker-backup-{today_iso()}.json"
     return JSONResponse(
         content=json.loads(json.dumps(payload)),
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},

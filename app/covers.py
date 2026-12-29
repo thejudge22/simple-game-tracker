@@ -25,7 +25,19 @@ LOCAL_COVER_PREFIX = "/covers/"
 LOCAL_COVER_RE = re.compile(r"^[a-f0-9]{16}\.(jpg|png|webp|gif)$")
 MAX_COVER_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_HTML_BYTES = 256 * 1024  # 256 KB
-USER_AGENT = "NintendoGameTracker/1.0 (local macOS library)"
+USER_AGENT = "SimpleGameTracker/1.0 (local game library)"
+
+
+def get_user_agent() -> str:
+    """Return HTTP User-Agent string honoring optional env overrides."""
+    explicit = clean_str(os.environ.get("GAME_TRACKER_USER_AGENT"))
+    if explicit:
+        return explicit
+    repo_url = clean_str(os.environ.get("GAME_TRACKER_REPO_URL"))
+    if repo_url:
+        return f"SimpleGameTracker/1.0 (+{repo_url})"
+    return USER_AGENT
+
 
 ALLOWED_MIME_TO_EXT: dict[str, str] = {
     "image/jpeg": "jpg",
@@ -36,6 +48,12 @@ ALLOWED_MIME_TO_EXT: dict[str, str] = {
 }
 
 PLATFORM_TO_IGDB_IDS: dict[str, set[int]] = {
+    # PC & Handheld PC
+    "PC": {6},
+    "Mac": {14},
+    "Linux": {3},
+    "Steam Deck": {6, 3},
+    # Nintendo
     "NES": {18},
     "SNES": {19},
     "N64": {4},
@@ -49,9 +67,29 @@ PLATFORM_TO_IGDB_IDS: dict[str, set[int]] = {
     "Switch": {130},
     "Switch 2": {508},
     "Switch / Switch 2": {130, 508},
+    # PlayStation
+    "PS1": {7},
+    "PS2": {8},
+    "PS3": {9},
+    "PS4": {48},
+    "PS5": {167},
+    "PSP": {38},
+    "PS Vita": {46},
+    # Xbox
+    "Xbox": {11},
+    "Xbox 360": {12},
+    "Xbox One": {49},
+    "Xbox Series X|S": {169},
+    # Sega & Mobile
+    "Genesis": {29},
+    "Saturn": {32},
+    "Dreamcast": {23},
+    "iOS": {39},
+    "Android": {34},
 }
 
-ALL_NINTENDO_IGDB_IDS: set[int] = set().union(*PLATFORM_TO_IGDB_IDS.values())
+ALL_KNOWN_IGDB_IDS: set[int] = set().union(*PLATFORM_TO_IGDB_IDS.values())
+ALL_NINTENDO_IGDB_IDS: set[int] = ALL_KNOWN_IGDB_IDS
 
 _EDITION_SUFFIX_RE = re.compile(
     r"\s*(?:[-–—:]\s*)?(?:"
@@ -83,7 +121,7 @@ def http_request(
     if parsed.scheme not in {"http", "https"}:
         raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
 
-    req_headers = {"User-Agent": USER_AGENT}
+    req_headers = {"User-Agent": get_user_agent()}
     if headers:
         req_headers.update(headers)
 
@@ -298,7 +336,7 @@ def _score_candidate(
     preferred_ids = PLATFORM_TO_IGDB_IDS.get(platform or "", set())
     if preferred_ids and (platform_ids & preferred_ids):
         score += 25.0
-    elif platform_ids & ALL_NINTENDO_IGDB_IDS:
+    elif platform_ids & ALL_KNOWN_IGDB_IDS:
         score += 10.0
 
     if category == 0:
@@ -307,12 +345,48 @@ def _score_candidate(
     return score
 
 
-# --- IGDB Client ---
+# --- IGDB Rate Limiter & Client ---
+
+
+class _IGDBRateLimiter:
+    """Process-wide thread-safe rate limiter keeping IGDB requests <= 3 req/s."""
+
+    def __init__(
+        self,
+        min_interval: float = 1.0 / 3.0,
+        *,
+        clock=time.monotonic,
+        sleeper=time.sleep,
+    ) -> None:
+        self._min_interval = min_interval
+        self.clock = clock
+        self.sleeper = sleeper
+        self._lock = threading.Lock()
+        self._last_request_at: float | None = None
+
+    def wait(self) -> None:
+        with self._lock:
+            now = self.clock()
+            if self._last_request_at is None:
+                self._last_request_at = now
+                return
+            next_allowed = self._last_request_at + self._min_interval
+            if next_allowed <= now:
+                self._last_request_at = now
+                return
+            delay = next_allowed - now
+            self._last_request_at = next_allowed
+        self.sleeper(delay)
+
+
+_igdb_rate_limiter = _IGDBRateLimiter()
+_IGDB_429_BACKOFFS: tuple[float, ...] = (1.0, 2.0, 4.0)
 
 
 class IGDBClient:
-    """Thread-safe Twitch OAuth + IGDB v4 games cover search client."""
+    """Thread-safe Twitch OAuth + IGDB v4 API client with shared rate limiting."""
 
+    API_BASE = "https://api.igdb.com/v4"
     TOKEN_URL = "https://id.twitch.tv/oauth2/token"
     GAMES_URL = "https://api.igdb.com/v4/games"
 
@@ -375,40 +449,68 @@ class IGDBClient:
             self._token_expires_at = time.monotonic() + max(expires_in, 120.0)
             return self._token
 
+    def query_endpoint(self, endpoint: str, body_str: str) -> list[dict[str, Any]]:
+        """Execute an Apicalypse query against any IGDB v4 endpoint with cached OAuth token."""
+        token = self._get_access_token()
+        return self._post(endpoint, body_str, token)
+
     def query_games(self, body_str: str) -> list[dict[str, Any]]:
         """Execute an Apicalypse query against IGDB /v4/games with cached OAuth token."""
-        token = self._get_access_token()
-        return self._post_games_query(body_str, token)
+        return self.query_endpoint("games", body_str)
+
+    def _post(self, endpoint: str, body_str: str, token: str) -> list[dict[str, Any]]:
+        ep = endpoint.strip("/")
+        url = f"{self.API_BASE}/{ep}"
+        headers = {
+            "Client-ID": self.client_id,
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "text/plain",
+            "Accept": "application/json",
+        }
+        payload_bytes = body_str.encode("utf-8")
+
+        for attempt in range(len(_IGDB_429_BACKOFFS) + 1):
+            _igdb_rate_limiter.wait()
+            try:
+                status, _ct, resp_body = http_request(
+                    url,
+                    method="POST",
+                    headers=headers,
+                    data=payload_bytes,
+                    timeout=15.0,
+                    max_bytes=4 * 1024 * 1024,
+                )
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429 and attempt < len(_IGDB_429_BACKOFFS):
+                    _igdb_rate_limiter.sleeper(_IGDB_429_BACKOFFS[attempt])
+                    continue
+                raise RuntimeError(f"IGDB request failed (HTTP {exc.code}).") from exc
+
+            if status == 429:
+                if attempt < len(_IGDB_429_BACKOFFS):
+                    _igdb_rate_limiter.sleeper(_IGDB_429_BACKOFFS[attempt])
+                    continue
+                raise RuntimeError("IGDB rate limit exceeded (HTTP 429).")
+            if status >= 400:
+                raise RuntimeError(f"IGDB request failed (HTTP {status}).")
+
+            data = json.loads(resp_body.decode("utf-8"))
+            return data if isinstance(data, list) else []
+
+        raise RuntimeError("IGDB rate limit exceeded (HTTP 429).")
 
     def _post_games_query(self, body_str: str, token: str) -> list[dict[str, Any]]:
-        status, _ct, resp_body = http_request(
-            self.GAMES_URL,
-            method="POST",
-            headers={
-                "Client-ID": self.client_id,
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "text/plain",
-                "Accept": "application/json",
-            },
-            data=body_str.encode("utf-8"),
-            timeout=12.0,
-            max_bytes=512 * 1024,
-        )
-        if status >= 400:
-            raise RuntimeError(f"IGDB search failed (HTTP {status}).")
-
-        data = json.loads(resp_body.decode("utf-8"))
-        return data if isinstance(data, list) else []
+        return self._post("games", body_str, token)
 
     def _query_raw(self, query_text: str, token: str) -> list[dict[str, Any]]:
         escaped = _escape_apicalypse(query_text)
         body_str = (
             f'search "{escaped}"; '
-            "fields id,name,first_release_date,platforms.id,platforms.name,cover.image_id,category; "
+            "fields id,name,first_release_date,platforms.id,platforms.name,cover.image_id,game_type; "
             "where cover != null; "
             "limit 15;"
         )
-        return self._post_games_query(body_str, token)
+        return self._post("games", body_str, token)
 
     def search(self, query: str, platform: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
         q = clean_str(query)
@@ -452,8 +554,8 @@ class IGDBClient:
                 except (OverflowError, OSError, ValueError):
                     year = None
 
-            category = row.get("category")
-            score = _score_candidate(q, name, platform, p_ids, category if isinstance(category, int) else None)
+            game_type = row.get("game_type", row.get("category"))
+            score = _score_candidate(q, name, platform, p_ids, game_type if isinstance(game_type, int) else None)
             candidate = {
                 "title": name,
                 "year": year,

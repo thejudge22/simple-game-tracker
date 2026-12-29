@@ -15,16 +15,36 @@ from app.db import clean_str, get_conn, normalize_title
 PLATFORM_PRIORITY: tuple[str, ...] = (
     "Switch 2",
     "Switch",
+    "PC",
+    "Steam Deck",
+    "PS5",
+    "Xbox Series X|S",
+    "PS4",
+    "Xbox One",
+    "Mac",
+    "Linux",
     "3DS",
     "Wii U",
+    "PS3",
+    "Xbox 360",
     "DS",
+    "PS Vita",
+    "PSP",
     "Wii",
     "GameCube",
+    "PS2",
+    "Xbox",
     "GBA",
     "N64",
+    "PS1",
+    "Dreamcast",
+    "Saturn",
     "GB/GBC",
     "SNES",
+    "Genesis",
     "NES",
+    "iOS",
+    "Android",
 )
 
 _SOCIAL_HOSTS: frozenset[str] = frozenset(
@@ -46,11 +66,17 @@ _SOCIAL_HOSTS: frozenset[str] = frozenset(
     }
 )
 
-_NINTENDO_HOSTS: frozenset[str] = frozenset(
+_STORE_AND_PLATFORM_HOSTS: frozenset[str] = frozenset(
     {
         "nintendo.com",
         "nintendo.co.uk",
         "nintendo.co.jp",
+        "playstation.com",
+        "store.playstation.com",
+        "xbox.com",
+        "store.steampowered.com",
+        "gog.com",
+        "epicgames.com",
     }
 )
 
@@ -122,7 +148,7 @@ def map_igdb_platforms(platform_ids: set[int], preferred_platform: str | None = 
 
 
 def extract_igdb_release_date(row: dict[str, Any], mapped_platform: str | None) -> str | None:
-    """Pick the earliest release date for the mapped Nintendo platform, with fallbacks."""
+    """Pick the earliest release date for the mapped platform, with fallbacks."""
     release_dates = [rd for rd in (row.get("release_dates") or []) if isinstance(rd, dict)]
 
     target_ids = covers.PLATFORM_TO_IGDB_IDS.get(mapped_platform or "", set())
@@ -212,7 +238,7 @@ def select_igdb_link(row: dict[str, Any]) -> str | None:
             return url
 
     for host, url in website_urls:
-        if _host_matches(host, _NINTENDO_HOSTS):
+        if _host_matches(host, _STORE_AND_PLATFORM_HOSTS):
             return url
 
     for host, url in website_urls:
@@ -245,7 +271,7 @@ def search_igdb_metadata(
             f'search "{escaped}"; '
             "fields id,name,first_release_date,release_dates.date,release_dates.platform,"
             "release_dates.human,platforms.id,platforms.name,genres.name,summary,url,"
-            "websites.url,cover.image_id,category; "
+            "websites.url,cover.image_id,game_type; "
             "limit 15;"
         )
         return covers.igdb_client.query_games(body_str)
@@ -299,13 +325,13 @@ def search_igdb_metadata(
             else None
         )
 
-        category = row.get("category")
+        game_type = row.get("game_type", row.get("category"))
         score = covers._score_candidate(
             q,
             name,
             platform,
             p_ids,
-            category if isinstance(category, int) else None,
+            game_type if isinstance(game_type, int) else None,
         )
         if image_id:
             score += 2.0

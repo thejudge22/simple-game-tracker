@@ -22,19 +22,44 @@ DEFAULT_SEED_PATH = PROJECT_ROOT / "examples" / "sample_library.json"
 SCHEMA_VERSION = 4
 
 CANONICAL_PLATFORMS: list[str] = [
-    "NES",
-    "SNES",
-    "N64",
-    "GameCube",
-    "Wii",
-    "Wii U",
-    "GB/GBC",
-    "GBA",
-    "DS",
-    "3DS",
-    "Switch",
+    # PC & Handheld PC
+    "PC",
+    "Mac",
+    "Linux",
+    "Steam Deck",
+    # Nintendo
     "Switch 2",
+    "Switch",
     "Switch / Switch 2",
+    "Wii U",
+    "Wii",
+    "GameCube",
+    "N64",
+    "SNES",
+    "NES",
+    "3DS",
+    "DS",
+    "GBA",
+    "GB/GBC",
+    # PlayStation
+    "PS5",
+    "PS4",
+    "PS3",
+    "PS2",
+    "PS1",
+    "PS Vita",
+    "PSP",
+    # Xbox
+    "Xbox Series X|S",
+    "Xbox One",
+    "Xbox 360",
+    "Xbox",
+    # Sega & Mobile
+    "Dreamcast",
+    "Saturn",
+    "Genesis",
+    "iOS",
+    "Android",
     "Other",
 ]
 
@@ -658,6 +683,22 @@ def compute_stats(conn: sqlite3.Connection) -> dict:
         ).fetchall()
     ]
 
+    canonical_lower = {p.lower() for p in CANONICAL_PLATFORMS}
+    custom_seen: set[str] = set()
+    custom_platforms: list[str] = []
+    for (plat_raw,) in conn.execute(
+        "SELECT DISTINCT platform FROM games WHERE platform IS NOT NULL AND trim(platform) != ''"
+    ).fetchall():
+        cleaned = str(plat_raw).strip()
+        key = cleaned.lower()
+        if key not in canonical_lower and key not in custom_seen:
+            custom_seen.add(key)
+            custom_platforms.append(cleaned)
+    custom_platforms.sort(key=str.lower)
+
+    base_platforms = [p for p in CANONICAL_PLATFORMS if p != "Other"]
+    merged_platforms = [*base_platforms, *custom_platforms, "Other"]
+
     return {
         "total_games": total_games,
         "inbox": inbox_count,
@@ -678,5 +719,5 @@ def compute_stats(conn: sqlite3.Connection) -> dict:
         },
         "collections": collections,
         "batches": batches,
-        "platforms": CANONICAL_PLATFORMS,
+        "platforms": merged_platforms,
     }

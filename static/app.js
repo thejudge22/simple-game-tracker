@@ -1,4 +1,4 @@
-// Nintendo Game Tracker — Vanilla ES Module Client
+// Simple Game Tracker — Vanilla ES Module Client
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
