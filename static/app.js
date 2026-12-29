@@ -587,8 +587,7 @@ function renderViewHeader() {
       makeStatPill("Total in Inbox", s.inbox, "stat-accent"),
       makeStatPill("Currently Playing", s.playing, "stat-purple"),
       makeStatPill("To Play", s.to_play.total, "stat-blue"),
-      makeStatPill("Played", s.played, "stat-green"),
-      makeStatPill("Skipped", s.skipped)
+      makeStatPill("Played", s.played, "stat-green")
     );
   } else if (state.view === "playing") {
     els.viewTitle.textContent = "Currently Playing";
