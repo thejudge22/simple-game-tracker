@@ -583,30 +583,14 @@ function renderViewHeader() {
   if (state.view === "inbox") {
     els.viewTitle.textContent = "Inbox";
     els.tableCaption.textContent = "Inbox triage queue";
-    els.statsPills.append(
-      makeStatPill("Total in Inbox", s.inbox, "stat-accent"),
-      makeStatPill("Currently Playing", s.playing, "stat-purple"),
-      makeStatPill("To Play", s.to_play.total, "stat-blue"),
-      makeStatPill("Played", s.played, "stat-green")
-    );
   } else if (state.view === "playing") {
     els.viewTitle.textContent = "Currently Playing";
     els.viewSubtitle.textContent = "Games you are actively playing right now.";
     els.viewSubtitle.hidden = false;
     els.tableCaption.textContent = "Currently Playing games";
-    els.statsPills.append(
-      makeStatPill("Currently Playing", s.playing, "stat-purple"),
-      makeStatPill("To Play", s.to_play.total, "stat-blue"),
-      makeStatPill("Played", s.played, "stat-green")
-    );
   } else if (state.view === "to_play") {
     els.viewTitle.textContent = "To Play";
     els.tableCaption.textContent = "To Play active list";
-    els.statsPills.append(
-      makeStatPill("To Play", s.to_play.total, "stat-blue"),
-      makeStatPill("Currently Playing", s.playing, "stat-purple"),
-      makeStatPill("Played", s.played, "stat-green")
-    );
   } else if (state.view === "played") {
     els.viewTitle.textContent = "Played";
     els.viewSubtitle.textContent =
@@ -640,11 +624,6 @@ function renderViewHeader() {
       els.viewSubtitle.hidden = false;
     }
     if (col) {
-      els.statsPills.append(
-        makeStatPill("Total", col.total, "stat-blue"),
-        makeStatPill("Played", col.played, "stat-green"),
-        makeStatPill("Remaining", col.remaining)
-      );
       els.collectionActions.hidden = false;
     }
   }
