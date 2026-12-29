@@ -1,121 +1,154 @@
-# Nintendo Game Tracker
+# Simple Game Tracker
 
-A fast, local macOS web app for tracking Nintendo games (and future multi-platform libraries) using **FastAPI**, **SQLite** (single file), and **vanilla HTML/CSS/JS** with zero Node/npm build step.
+A fast, local-first, multi-platform game library tracker built with **Python 3.11+ / FastAPI / SQLite** and zero-build vanilla **HTML5 / CSS3 / ES modules**.
+
+Track games across **PC, Mac, Linux, Steam Deck, Nintendo, PlayStation, Xbox, Sega, mobile, and custom platforms** with a clean table/grid UI, collections, local cover art caching, a lightweight skip/ignore blocklist, JSON/CSV imports, full backups, and optional **configurable IGDB release scans**.
+
+---
+
+## Features
+
+- **Minimalist workflow:**
+  - **Library:** `Inbox` (triage queue), `Currently Playing`, `To Play`.
+  - **Collections:** Orthogonal many-to-many collections (`Favorites`, series lists, yearly lists, etc.) — deleting a collection never deletes your games.
+  - **Archive:** `Played`, `Skipped` (lightweight blocklist), and `All Games`.
+- **Table & Cover Grid views:** Toggle per view between a sortable responsive table with compact thumbnails and a portrait cover-art grid.
+- **Lightweight `Skipped` blocklist (`ignored_games`):** Skipping a game removes it from `games` (and cleans up any unused local cover file) while storing a small tombstone so future imports and IGDB scans never re-add it. Restore to `Inbox`/`To Play` or `Forget` anytime.
+- **Multi-platform + custom platforms:** Supports 34 canonical platforms plus any custom platform name imported or discovered via IGDB (merged automatically into filter dropdowns before `Other`).
+- **Cover art & metadata lookup:** Works out of the box with **Wikipedia / Open Graph** fallbacks and manual upload/URL. Add optional **IGDB** API credentials for high-quality cover art, metadata auto-fill, and release scans.
+- **Configurable IGDB Release Scans (optional):**
+  - Build named scans in the **Scans** dialog using live IGDB option lists (platforms, release window, newly-added games, regions, game types, game modes, tri-state include/exclude genres & themes, minimum hype, excluded title words).
+  - **Preview (dry run)** before saving — see stage counts, what would be added, what is already in your library, and what is already skipped.
+  - Run manually from the UI, automatically on an optional schedule while the server runs, or headlessly via `python -m app.scan` (cron / `launchd` / Task Scheduler / Docker).
+  - Never overwrites existing games or re-adds skipped titles.
+- **Full JSON / CSV import & v4 backup restore:** Case-insensitive deduplication by title+edition and `(external_source, external_id)` across both `games` and `ignored_games`. Re-importing a `GET /api/export` backup restores per-row statuses, collection metadata, skipped titles, and saved scans.
+- **Light / Dark theme:** Follows OS preference with a persistent toggle and zero flash of wrong theme.
 
 ---
 
 ## Quick Start
 
-### Option 1: Finder (Double-Click)
-Double-click **`Start Game Tracker.command`** in this folder. It launches the local server and opens the app in your default browser.
+### macOS / Linux / WSL
 
-### Option 2: Terminal
 ```sh
 ./start
 ```
 
 Options:
-- `./start --no-open` — start the server without opening a browser tab
-- `PORT=9000 ./start` — run on a different port (default: `8765`)
+- `./start --demo` — Seed an empty database with `examples/sample_library.json` (great for trying out the app).
+- `./start --dev` — Enable `--reload` for local development.
+- `./start --no-open` — Start without automatically opening a browser.
+- `./start --help` — Show all flags and environment overrides.
 
-Once running:
-- **App:** `http://127.0.0.1:8765`
-- **API docs (Swagger UI):** `http://127.0.0.1:8765/docs`
-- Press `Ctrl+C` in Terminal to stop the server.
+On macOS, you can also double-click **`Start Simple Game Tracker.command`**.
 
-> First-time setup (if `.venv` isn't present): run `uv sync` once from this folder. `start` resolves `uv` automatically (including `~/.local/bin/uv` when launched from Finder).
+Fresh installations start with an **empty database** at `data/games.db` (if an older `data/nintendo_games.db` already exists, it is automatically detected and used).
 
----
+### Windows
 
-## Library & Workflow
+```bat
+start.bat
+```
 
-The sidebar is split into three zones:
+Supports the same `--demo`, `--dev`, `--no-open`, and `--help` flags.
 
-### Library *(active daily lists)*
-- **Inbox** — Triage queue for newly imported or added games. Use 1-click **`To Play`**, **`Played`**, or **`Skip`** buttons to sort each game out of the queue.
-- **To Play** — Your active backlog of unplayed games. Checking **`Played?`** automatically sets `date_played` to today and moves the game into **Archive → Played**.
+### Docker
 
-### Collections *(curated & themed lists)*
-- Starts with **Mario Games**, and supports unlimited custom collections (e.g., *2026 Played*, *Zelda Series*) via **`+`** next to Collections.
-- Collections pull in **every linked game regardless of status** (`To Play`, `Played`, `Skipped`, `Inbox`, or unassigned/collection-only), displaying status pills, `Played?` checkboxes, inline `Date Played` pickers, and `Total / Played / Remaining` counters.
-- Clicking **`+ To Play`** on a collection game adds it to your backlog without duplicating the row.
-- Removing a game from a collection—or deleting a collection—never deletes the game from your library.
+```sh
+docker compose up -d
+```
 
-### Archive *(out of the way during daily use)*
-- **Played** — Completed games with inline `Date Played`, collection pills, notes, and 1-click **`→ Inbox`** / **`→ To Play`** buttons.
-- **Skipped** — Hidden archive of skipped games with `Date Skipped` and 1-click **`→ Inbox`** / **`→ To Play`** buttons.
-- **All Games** — Full lookup table across **every** game and status in the database (including `Played`, `Skipped`, and unassigned collection-only entries), with Status and Played filters.
+Data persists in `./data` on the host (`./data:/app/data`), bound to `127.0.0.1:8765` by default.
 
-### Unchecking `Played?` Behavior
-- **From Archive → Played:** Use the explicit **`→ To Play`** or **`→ Inbox`** buttons (which also clear `played` and `date_played`).
-- **Unchecking `Played?` in a Collection or All Games:**
-  - If the game belongs to **at least one collection**, `status` becomes unassigned (`NULL`) and `date_played` is cleared—so it stays right inside its collection (and **All Games**) as unplayed.
-  - If the game belongs to **no collections**, it moves back to **`To Play`** so it never gets orphaned.
+> **Security note:** Simple Game Tracker is a single-user local/self-hosted app with no built-in authentication. Keep `HOST=127.0.0.1` for local use. If you bind `HOST=0.0.0.0` on a LAN or expose it remotely, put it behind a reverse proxy with authentication and HTTPS.
 
 ---
 
-## Importing & Exporting
+## Optional Configuration (`.env`)
 
-### Import JSON / CSV
-Click **`Import JSON / CSV`** in the top bar to:
-- Upload a **`.json`** or **`.csv`** file, **or** paste raw JSON directly.
-- Choose a **Target Status** (`inbox` default, `to_play`, `played`, or `unassigned`), optional **Target Collection**, and optional **Default Source Batch**.
-- Optionally check **"Also tag matching existing games with target collection"** to link already-tracked games without modifying their status or notes.
+Copy `.env.example` to `.env` (gitignored) to configure optional settings. Real environment variables always take precedence over `.env`.
 
-**Deduplication:** Imports match case-insensitively on `(normalized_title, edition_key)` against **all existing games**—including **`Played`** and **`Skipped`**—so weekly scans never re-add or overwrite games you have already triaged or beaten.
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `IGDB_CLIENT_ID` | *(empty)* | Optional Twitch/IGDB Client ID for covers, metadata, and release scans. |
+| `IGDB_CLIENT_SECRET` | *(empty)* | Optional Twitch/IGDB Client Secret. |
+| `HOST` | `127.0.0.1` | Server bind address. |
+| `PORT` | `8765` | Server port. |
+| `GAME_TRACKER_DB` | `data/games.db` | Override SQLite database path (falls back to `data/nintendo_games.db` if present). |
+| `GAME_TRACKER_COVERS_DIR` | `data/covers` | Override local cover cache directory. |
+| `GAME_TRACKER_REPO_URL` | *(empty)* | Optional repository URL included in outbound `User-Agent` headers. |
+| `GAME_TRACKER_SEED_ON_EMPTY` | *(empty)* | Path to a JSON library file used to seed an empty DB on startup (set by `--demo`). |
+| `GAME_TRACKER_DISABLE_SCHEDULED_SCANS` | `0` | Set to `1` to disable the in-process hourly scheduled-scan checker. |
 
-**JSON contract (`POST /api/import`):** Accepts either `{"source_batch": "...", "target_status": "inbox", "target_collection": null, "games": [...]}` or a bare JSON array `[...]`. Required field per game: `title`. Optional fields: `platform`, `release_date` (`YYYY-MM-DD`, `YYYY`, or `TBD`), `genre_tags`, `source_batch`, `notes`, `link`, `edition_key`, `cover_url`, `collections`.
-
-**CSV contract (`POST /api/import/csv`):** Accepts standard headers (`title,platform,release_date,genre_tags,source_batch,notes,link,edition_key,collections`) as well as spreadsheet-style aliases (`Game Title`, `Release Date`, `Genre / Tags`, `Source Batch`, `URL`, etc.).
-
-### Export JSON
-Click **`Export JSON`** (`GET /api/export`) to download a dated JSON snapshot of the entire SQLite database.
-
-### Database Storage & Resetting
-Your live library lives in **`data/nintendo_games.db`** (SQLite, WAL mode, gitignored). Schema migrations run automatically on startup.
-- To reset back to the original snapshot from `seed_data.json`, stop the server, delete `data/nintendo_games.db` (and any `-wal`/`-shm` files), and restart—it will re-initialize and seed automatically.
+If you prefer fetching secrets from a local password manager or CLI tool, place a gitignored **`start.local.sh`** in the repo root — `./start` automatically sources it when present.
 
 ---
 
-## Keyboard Shortcuts & UI Features
+## Setting Up IGDB (Optional)
 
-- **`/`** — Focus the search box from anywhere.
-- **`Esc`** — Clear search (or blur the search box), cancel inline edits, or close dialogs.
-- **Inline editing** — Click any **`Notes`** or **`Release Date`** cell to edit in place (`Enter` or blur saves, `Esc` cancels).
-- **Sortable columns** — Click any column header to toggle ascending/descending sort (`Release Date` puts `TBD`/blank last).
-- **Light / Dark theme** — Follows macOS system appearance automatically, with a header toggle to override and revert.
+1. Create a free app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps) (Category: *Application Integration*, OAuth Redirect URL: `http://localhost`).
+2. Copy the **Client ID** and generate a **Client Secret**.
+3. Add `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` to `.env` and restart the app.
+4. Click **Scans** in the topbar to create and preview your first upcoming-release scan.
+
+All IGDB calls share a process-wide rate limiter (≤ 3 req/s with automatic HTTP `429` backoff retry).
+
+---
+
+## Scheduled Release Scans CLI (`python -m app.scan`)
+
+Scans can run on their configured schedule automatically while the server is running, or headlessly from an OS scheduler:
+
+```sh
+python -m app.scan --list
+python -m app.scan --due
+python -m app.scan --scan "PC & Switch Upcoming" --dry-run
+python -m app.scan --scan "PC & Switch Upcoming" --dry-run --export out.json
+python -m app.scan --scan "PC & Switch Upcoming"
+```
+
+### Scheduler Examples
+
+- **cron (Linux / macOS):**
+  ```cron
+  0 9 * * * cd /path/to/simple-game-tracker && .venv/bin/python -m app.scan --due
+  ```
+- **macOS `launchd` (`~/Library/LaunchAgents/local.simple-game-tracker.scan.plist`):**
+  Run `ProgramArguments`: `["/path/to/simple-game-tracker/.venv/bin/python", "-m", "app.scan", "--due"]` with `WorkingDirectory` set to the repo path and `StartCalendarInterval` (e.g. Hour `9`, Minute `0`).
+- **Windows Task Scheduler:**
+  Create a daily task running `.venv\Scripts\python.exe` with arguments `-m app.scan --due` and **Start in** set to the repo folder.
+- **Docker:**
+  ```sh
+  docker compose exec -T simple-game-tracker python -m app.scan --due
+  ```
+
+---
+
+## Import & Export Formats
+
+- **JSON batch / weekly scan contract:**
+  Accepts either a bare `[...]` array or an object containing `"games": [...]` (plus optional `"source_batch"`, `"target_status"`, `"target_collection"`, `"tag_existing_with_collection"`).
+- **CSV import:**
+  Recognizes common spreadsheet header aliases (`Game Title`, `Platform`, `Release Date`, `Genre / Tags`, `Source Batch`, `Notes`, `Link`, `Collection`, `Date Played`, `Edition`).
+- **Full v4 backup export / restore (`GET /api/export` → `POST /api/import`):**
+  Exports `collections`, `games`, `ignored_games`, and saved `scans` (without `scan_runs` history). Importing a backup JSON preserves per-row statuses, collection settings, skipped titles, and saved scans.
 
 ---
 
 ## Development & Verification
 
 ```sh
-# Sync dependencies into .venv
+# Install dev dependencies with uv
 uv sync
 
-# Run the automated test suite (uses isolated temp SQLite DBs)
-uv run --offline --with httpx --with pytest python -m pytest -v
-
-# Check frontend JavaScript syntax
+# Syntax & test checks
 node --check static/app.js
-
-# Verify launcher scripts syntax
-bash -n start "Start Game Tracker.command"
-
-# Run the idempotent seeder manually
-uv run --offline python -m app.seed
+bash -n start "Start Simple Game Tracker.command"
+uv run --offline --with httpx --with pytest python -m pytest -v
 ```
 
-> Original handoff specification and raw spreadsheet export remain in `HANDOFF.md` and `seed_data.json`.
+Tests are fully isolated in temporary directories with zero live network requests.
 
----
+## License
 
-## Phase 2 Roadmap (Future-Ready)
-
-The SQLite schema (`app/db.py`) already includes nullable columns (`play_status`, `cover_url`, `external_source`, `external_id`, `collections.display_mode`, `collections.sort_order`, `game_collections.position`) and versioned migrations (`PRAGMA user_version = 2`) to support evolving toward a full Game Tracker app:
-
-- **Card Grid view** (cover art on left, title/company subtitle, colored collection & progress pills) with per-collection `table` / `grid` toggle.
-- **Ad-hoc Search & Add** backed by IGDB (or RAWG) to auto-populate cover art, company/publisher, release dates, and genres.
-- **Expanded progress statuses** (`Not played`, `To play`, `Playing`, `Played`, `Not finished`).
-- **Multi-platform support** (`PC`, `Mac`, etc. in addition to Nintendo platforms).
-- **Statistics view** and collection color/icon customization.
+[MIT](LICENSE)
