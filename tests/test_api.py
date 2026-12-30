@@ -1593,3 +1593,316 @@ def test_css_enforces_hidden_attribute(client: TestClient):
     css = client.get("/static/styles.css").text
     assert "[hidden]" in css
     assert "display: none !important;" in css
+
+
+def _tiny_png(extra_byte: bytes = b"") -> bytes:
+    """Return a valid minimal PNG payload, optionally differentiated for hashing."""
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0"
+        b"\x00\x00\x00\x00IEND\xaeB`\x82"
+        + extra_byte
+    )
+
+
+def test_bulk_set_status_and_validation(client: TestClient):
+    today = date.today().isoformat()
+    g_played = client.post(
+        "/api/games",
+        json={
+            "title": "Bulk Historic Played",
+            "status": "played",
+            "date_played": "2024-05-10",
+        },
+    ).json()
+    g_inbox = client.post(
+        "/api/games",
+        json={"title": "Bulk Inbox Game", "status": "inbox"},
+    ).json()
+    ids = [g_played["id"], g_inbox["id"]]
+
+    # Setting status='played' without date_played preserves existing date_played and defaults others to today
+    res = client.post(
+        "/api/games/bulk",
+        json={"game_ids": ids, "action": "set_status", "status": "played"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "action": "set_status",
+        "affected": 2,
+        "changed": 2,
+        "game_ids": ids,
+        "missing_ids": [],
+    }
+    after_played = {g["id"]: g for g in client.get("/api/games").json()}
+    assert after_played[g_played["id"]]["status"] == "played"
+    assert after_played[g_played["id"]]["played"] is True
+    assert after_played[g_played["id"]]["date_played"] == "2024-05-10"
+    assert after_played[g_inbox["id"]]["status"] == "played"
+    assert after_played[g_inbox["id"]]["played"] is True
+    assert after_played[g_inbox["id"]]["date_played"] == today
+
+    # Explicit date_played overrides all matched games
+    res_override = client.post(
+        "/api/games/bulk",
+        json={
+            "game_ids": ids,
+            "action": "set_status",
+            "status": "played",
+            "date_played": "2025-11-20",
+        },
+    )
+    assert res_override.status_code == 200
+    after_override = {g["id"]: g for g in client.get("/api/games").json()}
+    assert after_override[g_played["id"]]["date_played"] == "2025-11-20"
+    assert after_override[g_inbox["id"]]["date_played"] == "2025-11-20"
+
+    # Setting status='playing' clears played and date_played
+    res_playing = client.post(
+        "/api/games/bulk",
+        json={"game_ids": ids, "action": "set_status", "status": "playing"},
+    )
+    assert res_playing.status_code == 200
+    after_playing = {g["id"]: g for g in client.get("/api/games").json()}
+    for gid in ids:
+        assert after_playing[gid]["status"] == "playing"
+        assert after_playing[gid]["played"] is False
+        assert after_playing[gid]["date_played"] is None
+
+    # Setting explicit status=None sets Collection Only (NULL) and clears played/date_played
+    res_null = client.post(
+        "/api/games/bulk",
+        json={"game_ids": ids, "action": "set_status", "status": None},
+    )
+    assert res_null.status_code == 200
+    after_null = {g["id"]: g for g in client.get("/api/games").json()}
+    for gid in ids:
+        assert after_null[gid]["status"] is None
+        assert after_null[gid]["played"] is False
+        assert after_null[gid]["date_played"] is None
+
+    # Omitted status key on set_status must return 422
+    assert (
+        client.post(
+            "/api/games/bulk",
+            json={"game_ids": ids, "action": "set_status"},
+        ).status_code
+        == 422
+    )
+
+    # Empty game_ids must return 422
+    assert (
+        client.post(
+            "/api/games/bulk",
+            json={"game_ids": [], "action": "set_status", "status": "inbox"},
+        ).status_code
+        == 422
+    )
+
+
+def test_bulk_collections_add_remove_move_and_errors(client: TestClient):
+    col_old = client.post("/api/collections", json={"name": "2024 Completed"}).json()
+    col_new = client.post("/api/collections", json={"name": "Combined Played"}).json()
+    g1 = client.post(
+        "/api/games",
+        json={"title": "Bulk Col 1", "status": "played", "collections": [col_old["slug"]]},
+    ).json()
+    g2 = client.post(
+        "/api/games",
+        json={"title": "Bulk Col 2", "status": "played", "collections": [col_old["slug"]]},
+    ).json()
+    g3 = client.post(
+        "/api/games",
+        json={"title": "Bulk Col 3", "status": "played", "collections": [col_new["slug"]]},
+    ).json()
+    ids = [g1["id"], g2["id"], g3["id"]]
+
+    # add_collection: only g3 lacks col_old so changed == 1
+    add_res = client.post(
+        "/api/games/bulk",
+        json={"game_ids": ids, "action": "add_collection", "collection": col_old["slug"]},
+    )
+    assert add_res.status_code == 200
+    assert add_res.json() == {
+        "action": "add_collection",
+        "affected": 3,
+        "changed": 1,
+        "game_ids": ids,
+        "missing_ids": [],
+    }
+
+    # move_collection from col_old -> col_new: all 3 change atomically
+    move_res = client.post(
+        "/api/games/bulk",
+        json={
+            "game_ids": ids,
+            "action": "move_collection",
+            "from_collection": col_old["slug"],
+            "collection": col_new["slug"],
+        },
+    )
+    assert move_res.status_code == 200
+    assert move_res.json() == {
+        "action": "move_collection",
+        "affected": 3,
+        "changed": 3,
+        "game_ids": ids,
+        "missing_ids": [],
+    }
+    assert client.get(f"/api/games?collection={col_old['slug']}").json() == []
+    new_col_ids = {g["id"] for g in client.get(f"/api/games?collection={col_new['slug']}").json()}
+    assert new_col_ids == set(ids)
+
+    # remove_collection leaves games intact in library
+    rm_res = client.post(
+        "/api/games/bulk",
+        json={
+            "game_ids": [g1["id"], g2["id"]],
+            "action": "remove_collection",
+            "collection": col_new["slug"],
+        },
+    )
+    assert rm_res.status_code == 200
+    assert rm_res.json()["changed"] == 2
+    remaining_in_new = {g["id"] for g in client.get(f"/api/games?collection={col_new['slug']}").json()}
+    assert remaining_in_new == {g3["id"]}
+    all_ids = {g["id"] for g in client.get("/api/games").json()}
+    assert set(ids).issubset(all_ids)
+
+    # Validation & error cases
+    assert (
+        client.post(
+            "/api/games/bulk",
+            json={"game_ids": ids, "action": "add_collection", "collection": "   "},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/games/bulk",
+            json={"game_ids": ids, "action": "move_collection", "collection": col_old["slug"]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/games/bulk",
+            json={
+                "game_ids": ids,
+                "action": "move_collection",
+                "from_collection": col_new["slug"],
+                "collection": col_new["name"],
+            },
+        ).status_code
+        == 422
+    )
+    # Unknown target collection returns 404 and leaves g3 in col_new
+    assert (
+        client.post(
+            "/api/games/bulk",
+            json={
+                "game_ids": [g3["id"]],
+                "action": "move_collection",
+                "from_collection": col_new["slug"],
+                "collection": "does-not-exist",
+            },
+        ).status_code
+        == 404
+    )
+    assert {g["id"] for g in client.get(f"/api/games?collection={col_new['slug']}").json()} == {g3["id"]}
+
+
+def test_bulk_skip_delete_covers_and_missing_ids(client: TestClient, monkeypatch, tmp_path):
+    covers_dir = tmp_path / "covers"
+    g1 = client.post(
+        "/api/games",
+        json={"title": "Bulk Skip One", "status": "inbox", "collections": ["favorites"]},
+    ).json()
+    g2 = client.post(
+        "/api/games",
+        json={"title": "Bulk Delete Shared", "status": "inbox"},
+    ).json()
+    g3 = client.post(
+        "/api/games",
+        json={"title": "Bulk Delete Unique", "status": "inbox"},
+    ).json()
+
+    shared_png = _tiny_png()
+    unique_png = _tiny_png(b"unique")
+    u1 = client.post(
+        f"/api/games/{g1['id']}/cover/upload",
+        files={"file": ("shared.png", shared_png, "image/png")},
+    ).json()
+    u2 = client.post(
+        f"/api/games/{g2['id']}/cover/upload",
+        files={"file": ("shared.png", shared_png, "image/png")},
+    ).json()
+    u3 = client.post(
+        f"/api/games/{g3['id']}/cover/upload",
+        files={"file": ("unique.png", unique_png, "image/png")},
+    ).json()
+    assert u1["cover_url"] == u2["cover_url"]
+    assert u3["cover_url"] != u1["cover_url"]
+
+    shared_path = covers_dir / Path(u1["cover_url"]).name
+    unique_path = covers_dir / Path(u3["cover_url"]).name
+    assert shared_path.is_file()
+    assert unique_path.is_file()
+
+    # Skip with duplicate id + non-existent id
+    skip_res = client.post(
+        "/api/games/bulk",
+        json={"game_ids": [g1["id"], g1["id"], 999999], "action": "skip"},
+    )
+    assert skip_res.status_code == 200
+    assert skip_res.json() == {
+        "action": "skip",
+        "affected": 1,
+        "changed": 1,
+        "game_ids": [g1["id"]],
+        "missing_ids": [999999],
+    }
+    assert all(g["id"] != g1["id"] for g in client.get("/api/games").json())
+    assert all(g["id"] != g1["id"] for g in client.get("/api/games?collection=favorites").json())
+    ignored = client.get("/api/ignored").json()
+    g1_ign = next(r for r in ignored if r["title"] == "Bulk Skip One")
+    assert g1_ign["date_skipped"] == date.today().isoformat()
+    # Shared cover stays because g2 still uses it
+    assert shared_path.is_file()
+
+    # Subsequent import skips ignored game
+    imp = client.post(
+        "/api/import",
+        json={"games": [{"title": "bulk skip one", "platform": "Switch"}]},
+    ).json()
+    assert imp["inserted"] == 0
+    assert imp["skipped_duplicates"] == 1
+
+    # Delete g2 and g3 -> both covers are now unreferenced and deleted from disk
+    del_res = client.post(
+        "/api/games/bulk",
+        json={"game_ids": [g2["id"], g3["id"]], "action": "delete"},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json() == {
+        "action": "delete",
+        "affected": 2,
+        "changed": 2,
+        "game_ids": [g2["id"], g3["id"]],
+        "missing_ids": [],
+    }
+    assert not shared_path.is_file()
+    assert not unique_path.is_file()
+    ignored_titles = {r["title"] for r in client.get("/api/ignored").json()}
+    assert "Bulk Delete Shared" not in ignored_titles
+    assert "Bulk Delete Unique" not in ignored_titles
+
+    # All non-existent IDs return 404
+    assert (
+        client.post(
+            "/api/games/bulk",
+            json={"game_ids": [888888, 999999], "action": "delete"},
+        ).status_code
+        == 404
+    )

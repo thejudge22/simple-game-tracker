@@ -46,6 +46,7 @@ from app.importer import CollectionNotFoundError, import_games, parse_csv_bytes
 from app.metadata import search_game_metadata
 from app.models import (
     BackfillRequest,
+    BulkGameAction,
     CollectionCreate,
     CollectionUpdate,
     CoverFetchRequest,
@@ -252,6 +253,169 @@ def api_create_game(payload: GameCreate) -> dict[str, Any]:
     if not clean_str(game.get("cover_url")):
         backfill_manager.enqueue_background_fetch(get_db_path(), [game_id])
     return game
+
+
+@app.post("/api/games/bulk")
+def api_bulk_games(payload: BulkGameAction) -> dict[str, Any]:
+    deduped_ids = list(dict.fromkeys(payload.game_ids))
+    placeholders = ",".join("?" for _ in deduped_ids)
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM games WHERE id IN ({placeholders})",
+            deduped_ids,
+        ).fetchall()
+        rows_by_id = {int(r["id"]): r for r in rows}
+        matched_ids = [gid for gid in deduped_ids if gid in rows_by_id]
+        missing_ids = [gid for gid in deduped_ids if gid not in rows_by_id]
+
+        if not matched_ids:
+            raise HTTPException(status_code=404, detail="No matching games found.")
+
+        matched_placeholders = ",".join("?" for _ in matched_ids)
+        changed = 0
+
+        if payload.action == "set_status":
+            new_status = payload.status
+            if new_status == "played":
+                override_date = clean_str(payload.date_played)
+                today = today_iso()
+                for gid in matched_ids:
+                    row = rows_by_id[gid]
+                    eff_date = override_date or row["date_played"] or today
+                    conn.execute(
+                        """
+                        UPDATE games
+                        SET status = 'played',
+                            played = 1,
+                            date_played = ?,
+                            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                        WHERE id = ?
+                        """,
+                        (eff_date, gid),
+                    )
+            else:
+                conn.execute(
+                    f"""
+                    UPDATE games
+                    SET status = ?,
+                        played = 0,
+                        date_played = NULL,
+                        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                    WHERE id IN ({matched_placeholders})
+                    """,
+                    [new_status, *matched_ids],
+                )
+            changed = len(matched_ids)
+
+        elif payload.action == "add_collection":
+            col = resolve_collection_row(conn, payload.collection or "")
+            if col is None:
+                raise HTTPException(status_code=404, detail=f"Collection not found: {payload.collection}")
+            for gid in matched_ids:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO game_collections (game_id, collection_id) VALUES (?, ?)",
+                    (gid, col["id"]),
+                )
+                changed += cur.rowcount
+
+        elif payload.action == "remove_collection":
+            col = resolve_collection_row(conn, payload.collection or "")
+            if col is None:
+                raise HTTPException(status_code=404, detail=f"Collection not found: {payload.collection}")
+            cur = conn.execute(
+                f"DELETE FROM game_collections WHERE collection_id = ? AND game_id IN ({matched_placeholders})",
+                [col["id"], *matched_ids],
+            )
+            changed = cur.rowcount
+
+        elif payload.action == "move_collection":
+            src = resolve_collection_row(conn, payload.from_collection or "")
+            if src is None:
+                raise HTTPException(status_code=404, detail=f"Collection not found: {payload.from_collection}")
+            dst = resolve_collection_row(conn, payload.collection or "")
+            if dst is None:
+                raise HTTPException(status_code=404, detail=f"Collection not found: {payload.collection}")
+            if src["id"] == dst["id"]:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Source and target collections must be different.",
+                )
+            changed_ids: set[int] = set()
+            for gid in matched_ids:
+                cur_ins = conn.execute(
+                    "INSERT OR IGNORE INTO game_collections (game_id, collection_id) VALUES (?, ?)",
+                    (gid, dst["id"]),
+                )
+                if cur_ins.rowcount > 0:
+                    changed_ids.add(gid)
+            existing_src_rows = conn.execute(
+                f"SELECT game_id FROM game_collections WHERE collection_id = ? AND game_id IN ({matched_placeholders})",
+                [src["id"], *matched_ids],
+            ).fetchall()
+            if existing_src_rows:
+                changed_ids.update(int(r["game_id"]) for r in existing_src_rows)
+                conn.execute(
+                    f"DELETE FROM game_collections WHERE collection_id = ? AND game_id IN ({matched_placeholders})",
+                    [src["id"], *matched_ids],
+                )
+            changed = len(changed_ids)
+
+        elif payload.action == "skip":
+            today = today_iso()
+            cover_urls: list[str] = []
+            seen_covers: set[str] = set()
+            for gid in matched_ids:
+                row = rows_by_id[gid]
+                conn.execute(
+                    """
+                    INSERT INTO ignored_games (
+                        title, normalized_title, edition_key, external_source, external_id, date_skipped
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (normalized_title, edition_key) DO UPDATE SET
+                        title = excluded.title,
+                        external_source = COALESCE(excluded.external_source, ignored_games.external_source),
+                        external_id = COALESCE(excluded.external_id, ignored_games.external_id),
+                        date_skipped = excluded.date_skipped
+                    """,
+                    (
+                        row["title"],
+                        row["normalized_title"],
+                        row["edition_key"],
+                        row["external_source"],
+                        row["external_id"],
+                        today,
+                    ),
+                )
+                c_url = clean_str(row["cover_url"])
+                if c_url and c_url not in seen_covers:
+                    seen_covers.add(c_url)
+                    cover_urls.append(c_url)
+            conn.execute(f"DELETE FROM games WHERE id IN ({matched_placeholders})", matched_ids)
+            for c_url in cover_urls:
+                delete_unused_cover_file(conn, c_url)
+            changed = len(matched_ids)
+
+        elif payload.action == "delete":
+            cover_urls = []
+            seen_covers = set()
+            for gid in matched_ids:
+                c_url = clean_str(rows_by_id[gid]["cover_url"])
+                if c_url and c_url not in seen_covers:
+                    seen_covers.add(c_url)
+                    cover_urls.append(c_url)
+            conn.execute(f"DELETE FROM games WHERE id IN ({matched_placeholders})", matched_ids)
+            for c_url in cover_urls:
+                delete_unused_cover_file(conn, c_url)
+            changed = len(matched_ids)
+
+        return {
+            "action": payload.action,
+            "affected": len(matched_ids),
+            "changed": changed,
+            "game_ids": matched_ids,
+            "missing_ids": missing_ids,
+        }
 
 
 @app.patch("/api/games/{game_id}")

@@ -1,7 +1,7 @@
 # Bulk Actions (Table View) — Design
 
 **Date:** 2026-12-30
-**Status:** Draft — Pending Approval
+**Status:** Approved
 
 ## Intent & Why
 

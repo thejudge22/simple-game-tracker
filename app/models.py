@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 GameStatus = Literal["inbox", "playing", "to_play", "played"]
 PlayStatus = Literal["unplayed", "playing", "completed", "dropped", "on_hold"]
@@ -151,4 +151,35 @@ class ScanPreviewRequest(BaseModel):
     filters: ScanFilters
     target_status: GameStatus | None = "inbox"
     target_collection: str | None = None
+
+
+BulkActionType = Literal[
+    "set_status",
+    "add_collection",
+    "remove_collection",
+    "move_collection",
+    "skip",
+    "delete",
+]
+
+
+class BulkGameAction(BaseModel):
+    game_ids: list[int] = Field(..., min_length=1)
+    action: BulkActionType
+    status: GameStatus | None = None
+    date_played: str | None = None
+    collection: str | None = None
+    from_collection: str | None = None
+
+    @model_validator(mode="after")
+    def validate_action_fields(self) -> "BulkGameAction":
+        if self.action == "set_status" and "status" not in self.model_fields_set:
+            raise ValueError("status must be explicitly provided for set_status (use null for Collection Only).")
+        if self.action in {"add_collection", "remove_collection", "move_collection"}:
+            if not (self.collection and self.collection.strip()):
+                raise ValueError(f"collection is required for {self.action}.")
+        if self.action == "move_collection":
+            if not (self.from_collection and self.from_collection.strip()):
+                raise ValueError("from_collection is required for move_collection.")
+        return self
 
