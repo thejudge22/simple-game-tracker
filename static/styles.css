@@ -697,6 +697,7 @@ html, body {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-height: 40px;
 }
 
 .search-field {
@@ -744,7 +745,8 @@ html, body {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 8px 12px;
+  min-height: 40px;
+  padding: 4px 12px;
   background: var(--surface);
   border: 1px solid var(--blue);
   border-radius: var(--radius-md);

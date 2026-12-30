@@ -212,10 +212,10 @@ Collections Popover (outside a collection view):
 ### Bulk Action Bar & Popovers (`static/index.html`, `static/styles.css`, `static/app.js`)
 
 - Markup:
-  - Placed between `.filter-bar` and `#games-grid` / `#table-wrapper`.
+  - Placed alongside `.filter-bar` (before `#games-grid` / `#table-wrapper`), swapping in-place with `.filter-bar` at a matching `min-height: 40px` so selecting the first game causes zero vertical layout shift.
   - `<section id="bulk-bar" class="bulk-bar" role="toolbar" aria-label="Bulk actions" aria-controls="games-table" hidden>`.
   - Dedicated polite live region `<div class="sr-only" role="status" aria-live="polite" id="bulk-status"></div>` for selection and bulk action announcements (alongside existing toasts).
-  - Visibility rule: hidden whenever `state.selectedIds.size === 0`, `state.view === "skipped"`, or `activeDisplayMode() === "grid"`.
+  - Visibility rule: hidden whenever `state.selectedIds.size === 0`, `state.view === "skipped"`, or `activeDisplayMode() === "grid"` (with `.filter-bar` hidden whenever `#bulk-bar` is shown). Pressing `/` while `#bulk-bar` is active clears selection to reveal and focus `#filter-search`.
 - Controls inside `#bulk-bar`:
   - Selection count readout (`1 selected` / `N selected`).
   - `Status ▾` button (`popovertarget="bulk-status-popover"`) + `<div id="bulk-status-popover" popover="auto" class="bulk-popover">` containing plain `<button type="button">` items:

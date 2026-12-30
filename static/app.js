@@ -77,6 +77,7 @@ const els = {
   btnStopBackfill: document.getElementById("btn-stop-backfill"),
   gamesGrid: document.getElementById("games-grid"),
   tableWrapper: document.getElementById("table-wrapper"),
+  filterBar: document.getElementById("filter-bar"),
   filterSearch: document.getElementById("filter-search"),
   filterPlatform: document.getElementById("filter-platform"),
   filterStatus: document.getElementById("filter-status"),
@@ -958,6 +959,7 @@ function syncSelectionUI() {
   if (els.bulkBar) {
     const showBar = selectable && selectedCount > 0;
     els.bulkBar.hidden = !showBar;
+    if (els.filterBar) els.filterBar.hidden = showBar;
     if (!showBar) closeBulkPopovers();
   }
   if (els.bulkCount) {
@@ -3061,6 +3063,7 @@ function wireEvents() {
 
     if (e.key === "/" && !inInput && !anyDialogOpen) {
       e.preventDefault();
+      if (els.filterBar && els.filterBar.hidden) clearSelection();
       els.filterSearch.focus();
     } else if (e.key === "Escape" && active === els.filterSearch && !anyDialogOpen) {
       if (els.filterSearch.value) {
