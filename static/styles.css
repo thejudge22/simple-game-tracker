@@ -72,6 +72,7 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
   --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.24);
   --sidebar-w: 244px;
+  --select-col-w: 38px;
 
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   font-size: 14px;
@@ -737,6 +738,189 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Bulk Action Bar & Viewport-Aware Popovers */
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--blue);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.bulk-bar[hidden] {
+  display: none;
+}
+
+.bulk-count {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+  padding-inline-end: 8px;
+  border-inline-end: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.bulk-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bulk-clear-btn {
+  margin-inline-start: auto;
+}
+
+.bulk-caret {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.bulk-popover {
+  padding: 6px;
+  min-width: 190px;
+  max-width: min(290px, calc(100vw - 16px));
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.bulk-collections-popover {
+  min-width: 248px;
+}
+
+@supports (position-area: block-end) {
+  .bulk-popover {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 4px;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  .bulk-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+.bulk-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.bulk-collections-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bulk-mode-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+}
+
+.bulk-mode-btn {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.bulk-mode-btn:hover {
+  color: var(--text);
+}
+
+.bulk-mode-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+.bulk-popover-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bulk-popover-item:hover {
+  background: var(--hover);
+}
+
+.bulk-popover-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.bulk-popover-item-danger {
+  color: var(--accent);
+}
+
+.bulk-popover-item-danger:hover {
+  background: var(--accent-soft);
+}
+
+.bulk-popover-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-popover-count {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.bulk-popover-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 2px 0;
+}
+
+.bulk-popover-empty {
+  padding: 8px 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* Responsive Sortable Table */
 .table-wrapper {
   background: var(--surface);
@@ -847,10 +1031,73 @@ tbody tr:hover th {
   background: var(--hover);
 }
 
+tbody tr.is-selected td,
+tbody tr.is-selected th {
+  background: var(--blue-soft);
+}
+
 tbody tr.is-played .title-text {
   opacity: 0.65;
   text-decoration: line-through;
   text-decoration-color: var(--muted);
+}
+
+/* Selection checkbox column & coordinated sticky title column */
+th.col-select,
+td.col-select {
+  width: var(--select-col-w);
+  min-width: var(--select-col-w);
+  padding-inline: 8px;
+  text-align: center;
+}
+
+th.col-select input[type="checkbox"],
+td.col-select input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.select-cell-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.select-card-label {
+  display: none;
+}
+
+table.has-selection thead th.col-select {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 3;
+  background: var(--surface-alt);
+}
+
+table.has-selection thead th.col-title-head {
+  position: sticky;
+  inset-inline-start: var(--select-col-w);
+  z-index: 3;
+  background: var(--surface-alt);
+}
+
+table.has-selection tbody td.col-select {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+
+table.has-selection tbody tr:hover td.col-select {
+  background: var(--hover);
+}
+
+table.has-selection tbody tr.is-selected td.col-select {
+  background: var(--blue-soft);
 }
 
 /* Sticky title column on wide screens */
@@ -863,6 +1110,18 @@ tbody th.col-title {
   z-index: 1;
   min-width: 248px;
   max-width: 340px;
+}
+
+table.has-selection tbody th.col-title {
+  inset-inline-start: var(--select-col-w);
+}
+
+table.has-selection tbody tr:hover th.col-title {
+  background: var(--hover);
+}
+
+table.has-selection tbody tr.is-selected th.col-title {
+  background: var(--blue-soft);
 }
 
 .title-cell-wrap {
@@ -1264,6 +1523,29 @@ tbody tr.is-played .table-thumb {
     max-width: none;
     background: var(--surface-alt);
     border-bottom: 1px solid var(--border);
+  }
+
+  table.has-selection tbody td.col-select {
+    position: static;
+    width: auto;
+    min-width: 0;
+    justify-content: flex-start;
+    background: var(--surface-alt);
+    border-bottom: 1px solid var(--border);
+  }
+
+  table.has-selection tbody td.col-select::before {
+    display: none;
+  }
+
+  table.has-selection tbody td.col-select .select-card-label {
+    display: inline;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  table.has-selection tbody th.col-title {
+    inset-inline-start: 0;
   }
 
   tbody td {

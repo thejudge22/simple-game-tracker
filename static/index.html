@@ -184,6 +184,38 @@
           <span class="filter-result-count" id="filter-result-count"></span>
         </section>
 
+        <!-- Bulk Action Bar (shown when 1+ games selected in Table view) -->
+        <section id="bulk-bar" class="bulk-bar" role="toolbar" aria-label="Bulk actions" aria-controls="games-table" hidden>
+          <span class="bulk-count" id="bulk-count">0 selected</span>
+          <div class="bulk-actions-group" role="group" aria-label="Bulk edit actions">
+            <button type="button" class="btn btn-sm" id="btn-bulk-status" popovertarget="bulk-status-popover">
+              <span>Status</span>
+              <span class="bulk-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="bulk-status-popover" popover="auto" class="bulk-popover">
+              <div class="bulk-popover-list">
+                <button type="button" class="bulk-popover-item" data-bulk-status="inbox">Inbox</button>
+                <button type="button" class="bulk-popover-item" data-bulk-status="playing">Currently Playing</button>
+                <button type="button" class="bulk-popover-item" data-bulk-status="to_play">To Play</button>
+                <button type="button" class="bulk-popover-item" data-bulk-status="played">Played</button>
+                <button type="button" class="bulk-popover-item" data-bulk-status="">Collection Only</button>
+              </div>
+            </div>
+
+            <button type="button" class="btn btn-sm" id="btn-bulk-collections" popovertarget="bulk-collections-popover">
+              <span>Collections</span>
+              <span class="bulk-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="bulk-collections-popover" popover="auto" class="bulk-popover bulk-collections-popover">
+              <div id="bulk-collections-body" class="bulk-collections-body"></div>
+            </div>
+
+            <button type="button" class="btn btn-sm" id="btn-bulk-skip">Skip</button>
+            <button type="button" class="btn btn-sm btn-danger-outline" id="btn-bulk-delete">Delete</button>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost bulk-clear-btn" id="btn-bulk-clear">Clear</button>
+        </section>
+
         <!-- Cover Grid View -->
         <div id="games-grid" class="games-grid" aria-label="Game covers grid" hidden></div>
 
@@ -197,6 +229,7 @@
           <div class="empty-state" id="empty-state" hidden></div>
         </div>
         <div class="sr-only" role="status" aria-live="polite" id="sort-status"></div>
+        <div class="sr-only" role="status" aria-live="polite" id="bulk-status"></div>
       </main>
     </div>
   </div>

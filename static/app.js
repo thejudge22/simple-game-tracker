@@ -29,6 +29,11 @@ const state = {
   pendingExternalMeta: null, // { external_source, external_id } | null
   backfillPollTimer: null,
   lastBackfillProcessed: 0,
+  selectedIds: new Set(),
+  lastSelectedId: null,
+  lastRenderedIds: [],
+  bulkBusy: false,
+  bulkCollectionMode: "add",
 };
 
 function loadDisplayModesFromStorage() {
@@ -84,7 +89,19 @@ const els = {
   tbody: document.getElementById("games-tbody"),
   emptyState: document.getElementById("empty-state"),
   sortStatus: document.getElementById("sort-status"),
+  bulkStatus: document.getElementById("bulk-status"),
   toastRegion: document.getElementById("toast-region"),
+  // Bulk actions
+  bulkBar: document.getElementById("bulk-bar"),
+  bulkCount: document.getElementById("bulk-count"),
+  btnBulkStatus: document.getElementById("btn-bulk-status"),
+  bulkStatusPopover: document.getElementById("bulk-status-popover"),
+  btnBulkCollections: document.getElementById("btn-bulk-collections"),
+  bulkCollectionsPopover: document.getElementById("bulk-collections-popover"),
+  bulkCollectionsBody: document.getElementById("bulk-collections-body"),
+  btnBulkSkip: document.getElementById("btn-bulk-skip"),
+  btnBulkDelete: document.getElementById("btn-bulk-delete"),
+  btnBulkClear: document.getElementById("btn-bulk-clear"),
   themeToggle: document.getElementById("btn-theme-toggle"),
   themeToggleLabel: document.getElementById("theme-toggle-label"),
   // Game dialog
@@ -247,6 +264,11 @@ function updateDisplayModeButtons() {
 
 async function setDisplayMode(nextMode) {
   const mode = nextMode === "grid" ? "grid" : "table";
+  if (mode === "grid") {
+    state.selectedIds.clear();
+    state.lastSelectedId = null;
+    closeBulkPopovers();
+  }
   if (isCollectionView()) {
     const slug = activeCollectionSlug();
     const meta = activeCollectionMeta();
@@ -423,6 +445,7 @@ async function loadGames() {
     if (state.filters.q.trim()) params.set("q", state.filters.q.trim());
     const query = params.toString();
     state.games = await apiFetch(query ? `/api/ignored?${query}` : "/api/ignored");
+    pruneSelectionToVisible();
     renderViewHeader();
     renderCurrentViewContent();
     return;
@@ -446,6 +469,7 @@ async function loadGames() {
 
   const query = params.toString();
   state.games = await apiFetch(query ? `/api/games?${query}` : "/api/games");
+  pruneSelectionToVisible();
   renderViewHeader();
   renderCurrentViewContent();
 }
@@ -874,9 +898,359 @@ function buildCoverCard(game, idx) {
   return article;
 }
 
+// --- Bulk Selection & Actions ---
+
+function supportsBulkSelection() {
+  return state.view !== "skipped" && activeDisplayMode() === "table";
+}
+
+function isPopoverOpen(el) {
+  if (!el) return false;
+  try {
+    return el.matches(":popover-open");
+  } catch (_) {
+    return false;
+  }
+}
+
+function anyPopoverOpen() {
+  try {
+    return document.querySelector("[popover]:popover-open") !== null;
+  } catch (_) {
+    return false;
+  }
+}
+
+function closeBulkPopovers() {
+  for (const pop of [els.bulkStatusPopover, els.bulkCollectionsPopover]) {
+    if (pop && isPopoverOpen(pop) && typeof pop.hidePopover === "function") {
+      try {
+        pop.hidePopover();
+      } catch (_) {}
+    }
+  }
+}
+
+function pruneSelectionToVisible() {
+  if (!supportsBulkSelection()) {
+    state.selectedIds.clear();
+    state.lastSelectedId = null;
+    closeBulkPopovers();
+    return;
+  }
+  const visibleIds = new Set(state.games.map((g) => g.id));
+  for (const id of [...state.selectedIds]) {
+    if (!visibleIds.has(id)) state.selectedIds.delete(id);
+  }
+  if (state.lastSelectedId !== null && !visibleIds.has(state.lastSelectedId)) {
+    state.lastSelectedId = null;
+  }
+  if (state.selectedIds.size === 0) {
+    closeBulkPopovers();
+  }
+}
+
+function syncSelectionUI() {
+  const selectable = supportsBulkSelection();
+  const visibleIds = selectable ? state.lastRenderedIds : [];
+  const selectedCount = selectable ? state.selectedIds.size : 0;
+
+  if (els.bulkBar) {
+    const showBar = selectable && selectedCount > 0;
+    els.bulkBar.hidden = !showBar;
+    if (!showBar) closeBulkPopovers();
+  }
+  if (els.bulkCount) {
+    els.bulkCount.textContent = `${selectedCount} selected`;
+  }
+
+  for (const btn of [
+    els.btnBulkStatus,
+    els.btnBulkCollections,
+    els.btnBulkSkip,
+    els.btnBulkDelete,
+    els.btnBulkClear,
+  ]) {
+    if (btn) btn.disabled = state.bulkBusy;
+  }
+  if (els.bulkStatusPopover) {
+    for (const item of els.bulkStatusPopover.querySelectorAll("button")) {
+      item.disabled = state.bulkBusy;
+    }
+  }
+
+  const selectAll = document.getElementById("select-all-checkbox");
+  if (selectAll) {
+    selectAll.disabled = visibleIds.length === 0 || state.bulkBusy;
+    const selectedVisible = visibleIds.filter((id) => state.selectedIds.has(id)).length;
+    selectAll.checked = visibleIds.length > 0 && selectedVisible === visibleIds.length;
+    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
+  }
+
+  if (els.tbody) {
+    for (const tr of els.tbody.querySelectorAll("tr[data-game-id]")) {
+      const id = Number(tr.dataset.gameId);
+      const checked = selectable && state.selectedIds.has(id);
+      tr.classList.toggle("is-selected", checked);
+      const cb = tr.querySelector("td.col-select input[type='checkbox']");
+      if (cb) {
+        cb.checked = checked;
+        cb.disabled = state.bulkBusy;
+      }
+    }
+  }
+
+  if (isPopoverOpen(els.bulkCollectionsPopover)) {
+    renderBulkCollectionsPopover();
+  }
+}
+
+function clearSelection({ announce = false } = {}) {
+  state.selectedIds.clear();
+  state.lastSelectedId = null;
+  closeBulkPopovers();
+  syncSelectionUI();
+  if (announce && els.bulkStatus) {
+    els.bulkStatus.textContent = "Selection cleared";
+  }
+}
+
+function handleRowCheckboxClick(game, checkbox, event) {
+  const nextChecked = checkbox.checked;
+  if (event.shiftKey && state.lastSelectedId !== null) {
+    const startIdx = state.lastRenderedIds.indexOf(state.lastSelectedId);
+    const endIdx = state.lastRenderedIds.indexOf(game.id);
+    if (startIdx !== -1 && endIdx !== -1) {
+      const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+      for (let i = lo; i <= hi; i += 1) {
+        const id = state.lastRenderedIds[i];
+        if (nextChecked) state.selectedIds.add(id);
+        else state.selectedIds.delete(id);
+      }
+      const sel = window.getSelection && window.getSelection();
+      if (sel && typeof sel.removeAllRanges === "function") sel.removeAllRanges();
+    } else if (nextChecked) {
+      state.selectedIds.add(game.id);
+    } else {
+      state.selectedIds.delete(game.id);
+    }
+  } else if (nextChecked) {
+    state.selectedIds.add(game.id);
+  } else {
+    state.selectedIds.delete(game.id);
+  }
+  state.lastSelectedId = game.id;
+  syncSelectionUI();
+}
+
+function positionPopoverFallback(popover, trigger) {
+  if (!popover || !trigger || CSS.supports("position-area", "block-end")) return;
+  const t = trigger.getBoundingClientRect();
+  const m = popover.getBoundingClientRect();
+  const below = t.bottom + 4 + m.height <= window.innerHeight;
+  const top = below ? t.bottom + 4 : Math.max(8, t.top - m.height - 4);
+  const left = Math.max(8, Math.min(t.left, window.innerWidth - m.width - 8));
+  popover.style.top = `${top}px`;
+  popover.style.left = `${left}px`;
+}
+
+function selectedGamesList() {
+  return state.games.filter((g) => state.selectedIds.has(g.id));
+}
+
+function renderBulkCollectionsPopover() {
+  if (!els.bulkCollectionsBody) return;
+  els.bulkCollectionsBody.replaceChildren();
+
+  const allCollections = (state.stats && state.stats.collections) || [];
+  if (allCollections.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "bulk-popover-empty";
+    empty.textContent = "No collections yet.";
+    els.bulkCollectionsBody.appendChild(empty);
+    return;
+  }
+
+  const inCollection = isCollectionView();
+  const currentSlug = inCollection ? activeCollectionSlug() : null;
+  const currentMeta = inCollection ? activeCollectionMeta() : null;
+  const modes = inCollection ? ["move", "add", "remove"] : ["add", "remove"];
+  if (!modes.includes(state.bulkCollectionMode)) {
+    state.bulkCollectionMode = modes[0];
+  }
+
+  // Segmented mode toggle
+  const tabs = document.createElement("div");
+  tabs.className = "bulk-mode-tabs";
+  tabs.setAttribute("role", "group");
+  tabs.setAttribute("aria-label", "Collection action mode");
+  for (const mode of modes) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = state.bulkCollectionMode === mode ? "bulk-mode-btn active" : "bulk-mode-btn";
+    btn.setAttribute("aria-pressed", String(state.bulkCollectionMode === mode));
+    btn.textContent = mode === "move" ? "Move" : mode === "add" ? "Add" : "Remove";
+    btn.addEventListener("click", () => {
+      state.bulkCollectionMode = mode;
+      renderBulkCollectionsPopover();
+    });
+    tabs.appendChild(btn);
+  }
+  els.bulkCollectionsBody.appendChild(tabs);
+
+  const list = document.createElement("div");
+  list.className = "bulk-popover-list";
+  const selectedGames = selectedGamesList();
+  const totalSelected = selectedGames.length;
+
+  if (state.bulkCollectionMode === "remove") {
+    const counts = new Map();
+    for (const g of selectedGames) {
+      for (const c of g.collections || []) {
+        counts.set(c.slug, (counts.get(c.slug) || 0) + 1);
+      }
+    }
+    const matchingCols = allCollections.filter((c) => counts.has(c.slug));
+    if (matchingCols.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "bulk-popover-empty";
+      empty.textContent = "Selected games are not in any collections.";
+      list.appendChild(empty);
+    } else {
+      for (const col of matchingCols) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "bulk-popover-item";
+        item.disabled = state.bulkBusy;
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "bulk-popover-item-name";
+        nameSpan.textContent = col.name;
+        const countSpan = document.createElement("span");
+        countSpan.className = "bulk-popover-count";
+        countSpan.textContent = `(${counts.get(col.slug)}/${totalSelected})`;
+        item.append(nameSpan, countSpan);
+        item.addEventListener("click", () =>
+          runBulkAction(
+            { action: "remove_collection", collection: col.slug },
+            (res) =>
+              res.changed === 1
+                ? `Removed 1 game from "${col.name}"`
+                : `Removed ${res.changed} games from "${col.name}"`
+          )
+        );
+        list.appendChild(item);
+      }
+    }
+  } else {
+    const candidates = inCollection
+      ? allCollections.filter((c) => c.slug !== currentSlug)
+      : allCollections;
+    if (candidates.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "bulk-popover-empty";
+      empty.textContent = "No other collections yet.";
+      list.appendChild(empty);
+    } else {
+      for (const col of candidates) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "bulk-popover-item";
+        item.disabled = state.bulkBusy;
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "bulk-popover-item-name";
+        nameSpan.textContent = col.name;
+        item.appendChild(nameSpan);
+        item.addEventListener("click", () => {
+          if (state.bulkCollectionMode === "move" && inCollection) {
+            const fromName = currentMeta ? currentMeta.name : currentSlug;
+            runBulkAction(
+              {
+                action: "move_collection",
+                from_collection: currentSlug,
+                collection: col.slug,
+              },
+              (res) =>
+                res.changed === 1
+                  ? `Moved 1 game from "${fromName}" to "${col.name}"`
+                  : `Moved ${res.changed} games from "${fromName}" to "${col.name}"`
+            );
+          } else {
+            runBulkAction(
+              { action: "add_collection", collection: col.slug },
+              (res) =>
+                res.changed === 1
+                  ? `Added 1 game to "${col.name}"`
+                  : `Added ${res.changed} games to "${col.name}"`
+            );
+          }
+        });
+        list.appendChild(item);
+      }
+    }
+  }
+
+  els.bulkCollectionsBody.appendChild(list);
+
+  if (inCollection && currentMeta) {
+    const divider = document.createElement("hr");
+    divider.className = "bulk-popover-divider";
+    const quickRemove = document.createElement("button");
+    quickRemove.type = "button";
+    quickRemove.className = "bulk-popover-item bulk-popover-item-danger";
+    quickRemove.disabled = state.bulkBusy;
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "bulk-popover-item-name";
+    labelSpan.textContent = `Remove from "${currentMeta.name}"`;
+    quickRemove.appendChild(labelSpan);
+    quickRemove.addEventListener("click", () =>
+      runBulkAction(
+        { action: "remove_collection", collection: currentSlug },
+        (res) =>
+          res.changed === 1
+            ? `Removed 1 game from "${currentMeta.name}"`
+            : `Removed ${res.changed} games from "${currentMeta.name}"`
+      )
+    );
+    els.bulkCollectionsBody.append(divider, quickRemove);
+  }
+}
+
+async function runBulkAction(payload, formatSuccessMessage) {
+  const ids = [...state.selectedIds];
+  if (state.bulkBusy || ids.length === 0) return;
+  closeBulkPopovers();
+  state.bulkBusy = true;
+  syncSelectionUI();
+
+  try {
+    const res = await apiFetch("/api/games/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_ids: ids, ...payload }),
+    });
+    let msg = formatSuccessMessage(res);
+    if (Array.isArray(res.missing_ids) && res.missing_ids.length > 0) {
+      msg += ` (${res.missing_ids.length} already removed)`;
+    }
+    showToast(msg);
+    if (els.bulkStatus) els.bulkStatus.textContent = msg;
+    state.selectedIds.clear();
+    state.lastSelectedId = null;
+    await refreshAll();
+  } catch (err) {
+    const errMsg = err.message || "Bulk action failed";
+    showToast(errMsg, true);
+    if (els.bulkStatus) els.bulkStatus.textContent = errMsg;
+  } finally {
+    state.bulkBusy = false;
+    syncSelectionUI();
+  }
+}
+
 function renderGrid() {
   const sortCfg = sortKeyForView(state.view);
   const sorted = sortGames(state.games, sortCfg);
+  state.lastRenderedIds = [];
   els.gamesGrid.replaceChildren();
 
   if (sorted.length === 0) {
@@ -885,6 +1259,7 @@ function renderGrid() {
     els.table.hidden = true;
     els.emptyState.hidden = false;
     renderEmptyState();
+    syncSelectionUI();
     return;
   }
 
@@ -897,6 +1272,7 @@ function renderGrid() {
     frag.appendChild(buildCoverCard(game, idx));
   });
   els.gamesGrid.appendChild(frag);
+  syncSelectionUI();
 }
 
 // --- Table Rendering ---
@@ -904,12 +1280,45 @@ function renderGrid() {
 function renderTable() {
   const cols = columnsForView();
   const sortCfg = sortKeyForView(state.view);
+  const selectable = supportsBulkSelection();
+
+  els.table.classList.toggle("has-selection", selectable);
 
   // Header
   const headTr = document.createElement("tr");
+  if (selectable) {
+    const selTh = document.createElement("th");
+    selTh.scope = "col";
+    selTh.className = "col-select";
+    const selectAll = document.createElement("input");
+    selectAll.type = "checkbox";
+    selectAll.id = "select-all-checkbox";
+    selectAll.setAttribute("aria-label", "Select all visible games");
+    selectAll.addEventListener("click", () => {
+      if (state.lastRenderedIds.length === 0) return;
+      const allSelected = state.lastRenderedIds.every((id) => state.selectedIds.has(id));
+      if (allSelected) {
+        state.selectedIds.clear();
+        state.lastSelectedId = null;
+      } else {
+        for (const id of state.lastRenderedIds) state.selectedIds.add(id);
+      }
+      syncSelectionUI();
+      if (els.bulkStatus) {
+        els.bulkStatus.textContent = allSelected
+          ? "Selection cleared"
+          : `${state.selectedIds.size} selected`;
+      }
+    });
+    selTh.appendChild(selectAll);
+    headTr.appendChild(selTh);
+  }
   for (const col of cols) {
     const th = document.createElement("th");
     th.scope = "col";
+    if (col.key === "title" && selectable) {
+      th.className = "col-title-head";
+    }
     if (col.sortable) {
       if (sortCfg.key === col.key) {
         th.setAttribute("aria-sort", sortCfg.dir);
@@ -930,12 +1339,14 @@ function renderTable() {
 
   // Rows
   const sorted = sortGames(state.games, sortCfg);
+  state.lastRenderedIds = selectable ? sorted.map((g) => g.id) : [];
   els.tbody.replaceChildren();
 
   if (sorted.length === 0) {
     els.table.hidden = true;
     els.emptyState.hidden = false;
     renderEmptyState();
+    syncSelectionUI();
     return;
   }
 
@@ -944,9 +1355,10 @@ function renderTable() {
 
   const frag = document.createDocumentFragment();
   sorted.forEach((game, idx) => {
-    frag.appendChild(buildRow(game, cols, idx));
+    frag.appendChild(buildRow(game, cols, idx, selectable));
   });
   els.tbody.appendChild(frag);
+  syncSelectionUI();
 }
 
 function handleSort(key, label) {
@@ -990,11 +1402,33 @@ function renderEmptyState() {
   els.emptyState.append(h, p);
 }
 
-function buildRow(game, cols, rowIndex = 0) {
+function buildRow(game, cols, rowIndex = 0, selectable = false) {
   const tr = document.createElement("tr");
   tr.dataset.gameId = String(game.id);
   if (game.played && state.view !== "inbox" && state.view !== "skipped" && state.view !== "played") {
     tr.classList.add("is-played");
+  }
+  if (selectable && state.selectedIds.has(game.id)) {
+    tr.classList.add("is-selected");
+  }
+
+  if (selectable) {
+    const selTd = document.createElement("td");
+    selTd.className = "col-select";
+    const label = document.createElement("label");
+    label.className = "select-cell-label";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = state.selectedIds.has(game.id);
+    cb.disabled = state.bulkBusy;
+    cb.setAttribute("aria-label", `Select ${game.title}`);
+    cb.addEventListener("click", (e) => handleRowCheckboxClick(game, cb, e));
+    const cardLabel = document.createElement("span");
+    cardLabel.className = "select-card-label";
+    cardLabel.textContent = "Select";
+    label.append(cb, cardLabel);
+    selTd.appendChild(label);
+    tr.appendChild(selTd);
   }
 
   for (const col of cols) {
@@ -2453,6 +2887,9 @@ function setMobileSidebarOpen(open, { restoreFocus = false } = {}) {
 
 function switchView(nextView) {
   state.view = nextView;
+  state.selectedIds.clear();
+  state.lastSelectedId = null;
+  closeBulkPopovers();
   // Reset status filter when switching views so hidden filters don't surprise users
   if (nextView !== "all" && !isCollectionView()) {
     state.filters.status = "";
@@ -2614,7 +3051,7 @@ function wireEvents() {
     loadGames().catch((err) => showToast(err.message, true));
   });
 
-  // Keyboard shortcuts: '/' focuses search, 'Esc' clears/blurs when focused inside search
+  // Keyboard shortcuts: '/' focuses search, 'Esc' clears search or bulk selection
   document.addEventListener("keydown", (e) => {
     const active = document.activeElement;
     const inInput =
@@ -2633,8 +3070,96 @@ function wireEvents() {
       } else {
         els.filterSearch.blur();
       }
+    } else if (
+      e.key === "Escape" &&
+      !anyDialogOpen &&
+      !anyPopoverOpen() &&
+      !els.sidebar.classList.contains("open") &&
+      !inInput &&
+      state.selectedIds.size > 0
+    ) {
+      e.preventDefault();
+      clearSelection({ announce: true });
     }
   });
+
+  // Bulk action bar & popovers
+  if (els.bulkStatusPopover) {
+    els.bulkStatusPopover.addEventListener("toggle", (e) => {
+      if (e.newState === "open") {
+        positionPopoverFallback(els.bulkStatusPopover, els.btnBulkStatus);
+      }
+    });
+    for (const item of els.bulkStatusPopover.querySelectorAll("[data-bulk-status]")) {
+      item.addEventListener("click", () => {
+        const raw = item.dataset.bulkStatus;
+        const targetStatus = raw === "" ? null : raw;
+        const label = statusLabel(targetStatus);
+        runBulkAction(
+          { action: "set_status", status: targetStatus },
+          (res) =>
+            res.affected === 1
+              ? `Updated 1 game to ${label}`
+              : `Updated ${res.affected} games to ${label}`
+        );
+      });
+    }
+  }
+
+  if (els.bulkCollectionsPopover) {
+    els.bulkCollectionsPopover.addEventListener("toggle", (e) => {
+      if (e.newState === "open") {
+        state.bulkCollectionMode = isCollectionView() ? "move" : "add";
+        renderBulkCollectionsPopover();
+        positionPopoverFallback(els.bulkCollectionsPopover, els.btnBulkCollections);
+      }
+    });
+  }
+
+  if (els.btnBulkSkip) {
+    els.btnBulkSkip.addEventListener("click", async () => {
+      const count = state.selectedIds.size;
+      if (count === 0) return;
+      const ok = await confirmAction({
+        title: count === 1 ? "Skip 1 Game?" : `Skip ${count} Games?`,
+        message:
+          count === 1
+            ? "Move 1 selected game to Skipped? Its notes, collection memberships, and unused cover art will be removed, and future imports or scans won't re-add it."
+            : `Move ${count} selected games to Skipped? Their notes, collection memberships, and unused cover art will be removed, and future imports or scans won't re-add them.`,
+        okLabel: count === 1 ? "Skip Game" : `Skip ${count} Games`,
+      });
+      if (!ok) return;
+      runBulkAction(
+        { action: "skip" },
+        (res) =>
+          res.affected === 1 ? "Moved 1 game to Skipped" : `Moved ${res.affected} games to Skipped`
+      );
+    });
+  }
+
+  if (els.btnBulkDelete) {
+    els.btnBulkDelete.addEventListener("click", async () => {
+      const count = state.selectedIds.size;
+      if (count === 0) return;
+      const ok = await confirmAction({
+        title: count === 1 ? "Delete 1 Game?" : `Delete ${count} Games?`,
+        message:
+          count === 1
+            ? "Permanently delete 1 selected game from your library and all collections?"
+            : `Permanently delete ${count} selected games from your library and all collections?`,
+        okLabel: count === 1 ? "Delete Game" : `Delete ${count} Games`,
+      });
+      if (!ok) return;
+      runBulkAction(
+        { action: "delete" },
+        (res) => (res.affected === 1 ? "Deleted 1 game" : `Deleted ${res.affected} games`)
+      );
+    });
+  }
+
+  if (els.btnBulkClear) {
+    els.btnBulkClear.addEventListener("click", () => clearSelection({ announce: true }));
+  }
 
   // Game form events
   els.gameStatus.addEventListener("change", () => {
